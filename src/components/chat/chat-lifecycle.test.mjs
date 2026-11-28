@@ -1,7 +1,182 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { deriveConversationTitle } from "./conversation-title.ts";
 import { ChatLifecycle, isSending, SessionRequired } from "./chat-lifecycle.ts";
 import { isComposerSendKey, runCompletionStream, SseParser } from "./chat-client.ts";
+
+test("titles are concise, faithful, and normalize common Markdown", () => {
+  assert.equal(deriveConversationTitle("# **Compare**\n\n- [React](https://example.test) and `Vue`"), "Compare React and Vue");
+  assert.equal(deriveConversationTitle("  \n\t --- "), "New conversation");
+  assert.equal(deriveConversationTitle("```ts\nconst value = 1;\n```"), "const value = 1;");
+  const long = "Explain how to design a reliable frontend component with accessible controls and useful focus states";
+  const result = deriveConversationTitle(long);
+  assert.ok(result.length >= 50 && result.length <= 64 && result.endsWith("…"));
+  assert.ok(long.startsWith(result.slice(0, -1) + " "));
+});
+
+test("title limits preserve graphemes across multilingual prompts, emoji and long URLs", () => {
+  const family = "👩🏽‍💻";
+  const source = family.repeat(40);
+  const title = deriveConversationTitle(source);
+  assert.equal(title.slice(0, -1), family.repeat(Math.floor(63 / family.length)));
+  for (const text of ["日本語の長い質問について詳しく説明してください".repeat(8), "https://example.test/" + "a".repeat(200), "e\u0301".repeat(100)]) {
+    const result = deriveConversationTitle(text);
+    assert.ok(result.length <= 64 && result.isWellFormed());
+    assert.ok(text.startsWith(result.slice(0, -1)));
+  }
+});
+
+test("only creation derives an automatic title; existing conversations are never renamed", async () => {
+  const creates = [], completions = [];
+  const { lifecycle } = harness({
+    create: async (_, title) => { creates.push(title); return "server-new"; },
+    complete: async ({ body }) => { completions.push(body.conversationId); return { ok: true }; },
+  });
+  await send(lifecycle, "# A readable title");
+  assert.equal(lifecycle.getSnapshot().createdTitle, "A readable title");
+  await send(lifecycle, "This is another prompt");
+  await lifecycle.select("manually-renamed");
+  await send(lifecycle, "Keep the manual title");
+  assert.deepEqual(creates, ["A readable title"]);
+  assert.deepEqual(completions, ["server-new", "server-new", "manually-renamed"]);
+  assert.equal(lifecycle.getSnapshot().createdTitle, null);
+});
+
+test("Stop during creation aborts locally, refreshes the list, and never sends the prompt", async () => {
+  const create = deferred();
+  let signal, completionCalls = 0, listCalls = 0;
+  const { lifecycle } = harness({
+    create: (value) => { signal = value; return create.promise; },
+    complete: async () => { completionCalls++; return { ok: true }; },
+  });
+  const pending = send(lifecycle, "draft", () => listCalls++);
+  await lifecycle.stop();
+  assert.equal(signal.aborted, true);
+  assert.equal(lifecycle.getSnapshot().messages[0].persistence, "not-sent");
+  create.resolve("late-created-id");
+  await pending;
+  assert.equal(lifecycle.getSnapshot().conversationId, null);
+  assert.equal(lifecycle.canSend(), true);
+  assert.deepEqual([completionCalls, listCalls], [0, 1]);
+});
+
+test("Stop before the first token transfers ownership until read-only reconciliation", async () => {
+  const started = deferred(), done = deferred(), history = deferred();
+  let reads = 0, posts = 0;
+  const { lifecycle } = harness({
+    complete(input) {
+      posts++;
+      if (posts === 1) { started.resolve(input); return done.promise; }
+      return Promise.resolve({ ok: true });
+    },
+    history: () => { reads++; return history.promise; },
+  });
+  const old = send(lifecycle, "first");
+  const input = await started.promise;
+  const stopped = lifecycle.stop();
+  assert.equal(input.signal.aborted, true);
+  assert.equal(lifecycle.getSnapshot().phase, "reconciling");
+  assert.equal(lifecycle.stop(), undefined);
+  await send(lifecycle, "blocked");
+  input.onToken("late");
+  input.onFinish();
+  assert.equal(reads, 1);
+  history.resolve({ messages: [], hasMore: false });
+  await stopped;
+  assert.equal(lifecycle.getSnapshot().messages[0].persistence, "unconfirmed");
+  await send(lifecycle, "new turn");
+  done.resolve({ ok: true });
+  await old;
+  assert.equal(lifecycle.getSnapshot().phase, "completed");
+  assert.equal(posts, 2);
+  assert.deepEqual(lifecycle.getSnapshot().messages.map((message) => message.content), ["first", "new turn"]);
+});
+
+test("Stop preserves partial text across truncated or failed history reconciliation", async () => {
+  for (const truncated of [true, false]) {
+    const started = deferred(), completion = deferred();
+    const { lifecycle } = harness({
+      complete: (input) => { started.resolve(input); return completion.promise; },
+      history: async () => {
+        if (!truncated) throw new Error("offline");
+        return { messages: [], hasMore: true };
+      },
+    });
+    const pending = send(lifecycle, "first");
+    const input = await started.promise;
+    input.onToken("received");
+    await lifecycle.stop();
+    input.onToken("late");
+    completion.resolve({ ok: true });
+    await pending;
+    const state = lifecycle.getSnapshot();
+    assert.equal(state.phase, "interrupted");
+    assert.equal(state.messages[1].content, "received");
+    assert.equal(state.messages[1].persistence, "interrupted");
+    assert.match(state.error.message, truncated ? /incomplete/ : /could not refresh/);
+    assert.equal(lifecycle.canSend(), true);
+  }
+});
+
+test("Stop reconciliation can find a committed response without duplicating its partial text", async () => {
+  const started = deferred(), completion = deferred();
+  const { lifecycle } = harness({
+    complete: (input) => { started.resolve(input); return completion.promise; },
+    history: async () => ({ hasMore: false, messages: [
+      { id: "persisted-user", role: "user", content: "prompt" },
+      { id: "persisted-assistant", role: "assistant", content: "Partial plus saved ending" },
+    ] }),
+  });
+  const pending = send(lifecycle, "prompt");
+  (await started.promise).onToken("Partial");
+  await lifecycle.stop();
+  completion.resolve({ ok: false, code: "ABORTED", message: "Cancelled" });
+  await pending;
+  assert.deepEqual(lifecycle.getSnapshot().messages.map((item) => item.id), ["persisted-user", "persisted-assistant"]);
+  assert.equal(lifecycle.getSnapshot().messages[1].persistence, undefined);
+});
+
+test("an SSE finish wins a Stop race before the transport promise settles", async () => {
+  let lifecycle, stopped;
+  ({ lifecycle } = harness({
+    complete: (input) => runCompletionStream({
+      ...input,
+      fetchFn: async () => new Response('event: token\ndata: {"delta":"Done"}\n\nevent: finish\ndata: {"finishReason":"stop","usage":{"promptTokens":1,"completionTokens":1,"totalTokens":2}}\n\n'),
+      onFinish: () => { input.onFinish(); stopped = lifecycle.stop(); },
+    }),
+    history: () => assert.fail("finished turns must not be reconciled by Stop"),
+  }));
+  await send(lifecycle, "prompt");
+  assert.equal(stopped, undefined);
+  assert.equal(lifecycle.getSnapshot().phase, "completed");
+  assert.equal(lifecycle.getSnapshot().messages[1].persistence, undefined);
+});
+
+test("Stop reconciliation respects session expiry and New Chat invalidation", async () => {
+  for (const expire of [true, false]) {
+    const started = deferred(), completion = deferred(), history = deferred();
+    let historySignal;
+    const { lifecycle } = harness({
+      complete: (input) => { started.resolve(input); return completion.promise; },
+      history: (_, signal) => { historySignal = signal; return history.promise; },
+    });
+    const turn = send(lifecycle, "private prompt");
+    await started.promise;
+    const stopped = lifecycle.stop();
+    if (expire) history.reject(new SessionRequired());
+    else {
+      lifecycle.reset();
+      assert.equal(historySignal.aborted, true);
+      history.resolve(page("stale"));
+    }
+    await stopped;
+    completion.resolve({ ok: true });
+    await turn;
+    assert.deepEqual(lifecycle.getSnapshot().messages, []);
+    assert.equal(lifecycle.getSnapshot().session, expire ? "required" : "authenticated");
+    assert.equal(lifecycle.getSnapshot().phase, "idle");
+  }
+});
 
 function deferred() {
   let resolve, reject;

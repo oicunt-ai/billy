@@ -15,7 +15,7 @@ import { ConversationMenu } from "./conversation-menu";
 import { DeleteDialog, RenameDialog } from "./conversation-dialogs";
 import { conversationTitle, filterConversations } from "./conversation-utils";
 import { runCompletionStream } from "./chat-client";
-import { ChatLifecycle, isSending, SessionRequired } from "./chat-lifecycle";
+import { canStopGeneration, ChatLifecycle, isSending, SessionRequired } from "./chat-lifecycle";
 import { isModelSelectable, type PublicModel } from "./model-utils";
 import { messageContentToText } from "./message-content";
 import type { PublicConversation } from "@/lib/gateway-chat";
@@ -197,13 +197,13 @@ function replaceConversation(
   );
 }
 
-async function createConversation(signal: AbortSignal): Promise<string> {
+async function createConversation(signal: AbortSignal, title: string): Promise<string> {
   let response: Response;
   try {
     response = await fetch("/api/conversations", {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: "{}",
+      body: JSON.stringify({ title }),
       signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
     });
   } catch {
@@ -356,7 +356,7 @@ export function ChatShell() {
   // once the list carries the active conversation.
   const activeConversation =
     conversations.find((conversation) => conversation.id === conversationId) ?? null;
-  const activeConversationTitle = activeConversation?.title ?? "New chat";
+  const activeConversationTitle = activeConversation?.title ?? chat.createdTitle ?? "New chat";
 
   const visibleConversations = filterConversations(conversations, searchQuery);
 
@@ -650,6 +650,7 @@ export function ChatShell() {
               models={models}
               selectedId={selectedModelId}
               errorMessage={modelsError}
+              onRetry={() => { void loadModels(); }}
               onSelect={setSelectedModelId}
             />
           }
@@ -698,6 +699,7 @@ export function ChatShell() {
               activity={activity[chat.phase]}
               announcement={chat.phase === "completed" ? "Response complete." : undefined}
               historyLoading={chat.phase === "history-loading"}
+              onRetryHistory={chat.phase === "history-failed" && conversationId !== null ? () => handleSelectConversation(conversationId) : undefined}
               error={error}
               notice={messagesTruncated ? "Saved history is limited. Some messages are outside this view." : undefined}
             />
@@ -707,6 +709,7 @@ export function ChatShell() {
             disabled={!canSend}
             disabledReason={sendReason}
             onSend={handleSend}
+            onStop={canStopGeneration(chat.phase) ? () => { void lifecycle.stop(); } : undefined}
             clearSignal={clearSignal}
           />
         </main>

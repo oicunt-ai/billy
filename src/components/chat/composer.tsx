@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { ArrowUp, Code2, Lightbulb, BookOpen } from "lucide-react";
+import { ArrowUp, Code2, Lightbulb, BookOpen, Square } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { isComposerSendKey } from "./chat-client";
 import { MAX_MESSAGE_LENGTH, promptSuggestions, suggestedDraft, validDraft } from "./chat-presentation";
@@ -10,6 +10,7 @@ interface ComposerProps {
   disabled: boolean;
   disabledReason: string;
   onSend?: (text: string) => void;
+  onStop?: (() => void) | undefined;
   clearSignal?: number;
   welcome?: boolean;
   modelControl?: ReactNode;
@@ -17,7 +18,7 @@ interface ComposerProps {
 
 const suggestionIcons = [Code2, Lightbulb, BookOpen] as const;
 
-export function Composer({ disabled, disabledReason, onSend, clearSignal = 0, welcome = false, modelControl }: ComposerProps) {
+export function Composer({ disabled, disabledReason, onSend, onStop, clearSignal = 0, welcome = false, modelControl }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [entry, setEntry] = useState({ draft: "", generation: clearSignal });
   const draft = entry.generation === clearSignal ? entry.draft : "";
@@ -71,10 +72,13 @@ export function Composer({ disabled, disabledReason, onSend, clearSignal = 0, we
           <div className="flex min-h-9 items-center justify-end gap-2">
             {modelControl ? <div className="mr-auto hidden min-w-0 md:block">{modelControl}</div> : null}
             <span id={helpId} className={atLimit || (disabled && draft.length > 0) ? "text-xs text-secondary-text" : "sr-only"}>{help}</span>
-            <button type="submit" aria-label="Send message" title={canSend ? "Send message" : help}
-              aria-describedby={helpId} disabled={!canSend}
+            <button type={onStop ? "button" : "submit"} aria-label={onStop ? "Stop generation" : "Send message"}
+              title={onStop ? "Stop generation" : canSend ? "Send message" : help}
+              aria-describedby={onStop ? undefined : helpId} disabled={!onStop && !canSend}
+              onClick={onStop ? () => { onStop(); textareaRef.current?.focus({ preventScroll: true }); } : undefined}
               className="billy-control billy-primary billy-icon shrink-0 rounded-xl">
-              <ArrowUp size={18} strokeWidth={2} aria-hidden="true" />
+              {onStop ? <Square size={15} strokeWidth={2} fill="currentColor" aria-hidden="true" />
+                : <ArrowUp size={18} strokeWidth={2} aria-hidden="true" />}
             </button>
           </div>
         </form>

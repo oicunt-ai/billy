@@ -15,10 +15,11 @@ interface MessageListProps {
   historyLoading?: boolean;
   activity?: string | undefined;
   announcement?: string | undefined;
+  onRetryHistory?: (() => void) | undefined;
   conversationId?: string | null;
 }
 
-export function MessageList({ messages, status, error, notice, historyLoading, activity, announcement, conversationId }: MessageListProps) {
+export function MessageList({ messages, status, error, notice, historyLoading, activity, announcement, conversationId, onRetryHistory }: MessageListProps) {
   const viewport = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const following = useRef(true);
@@ -69,7 +70,7 @@ export function MessageList({ messages, status, error, notice, historyLoading, a
           <div role="status" className={activity || historyLoading || status === "loading" ? "text-sm text-secondary-text" : "sr-only"}>
             {activity ?? (historyLoading ? "Loading conversation…" : status === "loading" ? "Waiting for BILLY…" : announcement ?? "")}
           </div>
-          {error ? <ChatError error={error} /> : null}
+          {error ? <ChatError error={error} onRetry={onRetryHistory} /> : null}
         </div>
       </div>
       {away ? (

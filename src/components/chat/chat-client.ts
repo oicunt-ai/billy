@@ -151,6 +151,7 @@ export interface RunCompletionInput {
   readonly body: CompletionRequestBody;
   readonly signal?: AbortSignal;
   readonly onToken: (delta: string) => void;
+  readonly onFinish?: () => void;
 }
 
 export type CompletionOutcome =
@@ -274,6 +275,7 @@ export async function runCompletionStream(
           if (event.finishReason === "cancelled" || event.finishReason === "error") {
             return { ok: false, code: "STREAM_INTERRUPTED", message: "The response stopped before finishing." };
           }
+          input.onFinish?.();
           return { ok: true };
         } else {
           return { ok: false, code: event.code, message: event.message };

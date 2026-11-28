@@ -2,32 +2,28 @@ import type { ChatErrorInfo } from "./types";
 
 interface ChatErrorProps {
   readonly error: ChatErrorInfo;
-  /**
-   * Provided by the future integration layer. When omitted, no retry
-   * control is rendered — an error with no recovery path must not offer
-   * a dead button.
-   */
+  /** Retry is reserved for read-only requests. */
   readonly onRetry?: (() => void) | undefined;
 }
 
 export function ChatError({ error, onRetry }: ChatErrorProps) {
+  const stopped = error.code === "STOPPED";
   return (
     <div
-      role="alert"
-      className="rounded-2xl border border-divider bg-[var(--billy-error-surface)] px-4 py-3 text-sm text-red-900 dark:border-red-900 dark:bg-red-950 dark:text-red-100"
+      role={stopped ? "status" : "alert"}
+      className={stopped
+        ? "billy-surface px-4 py-3 text-sm text-secondary-text"
+        : "rounded-2xl border border-divider bg-[var(--billy-error-surface)] px-4 py-3 text-sm text-danger"}
     >
-      <p className="font-semibold">Something went wrong</p>
-      <p className="mt-1">
-        {error.message}{" "}
-        <span className="font-mono text-xs opacity-75">({error.code})</span>
-      </p>
+      <p className="font-semibold">{stopped ? "Generation stopped" : "Something went wrong"}</p>
+      <p className="mt-1">{error.message}</p>
       {onRetry !== undefined ? (
         <button
           type="button"
           onClick={onRetry}
-          className="mt-2 rounded-full border border-red-300 px-3 py-1 text-xs font-semibold hover:bg-red-100 dark:border-red-800 dark:hover:bg-red-900"
+          className="billy-control mt-2 text-xs font-semibold"
         >
-          Try again
+          Reload messages
         </button>
       ) : null}
     </div>

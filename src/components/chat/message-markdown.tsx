@@ -71,6 +71,6 @@ export const MessageMarkdown = memo(function MessageMarkdown({ text }: { text: s
   );
 });
 
-export function MessageCopyButton({ text }: { text: string }) {
-  return <CopyButton text={text} label="message" iconOnly />;
+export function MessageCopyButton({ text, label = "message" }: { text: string; label?: string }) {
+  return <CopyButton text={text} label={label} iconOnly />;
 }

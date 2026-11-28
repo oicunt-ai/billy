@@ -13,12 +13,13 @@ interface ModelPickerProps {
   readonly models: readonly PublicModel[];
   readonly selectedId: string | null;
   readonly errorMessage?: string | undefined;
+  readonly onRetry?: (() => void) | undefined;
   readonly onSelect: (id: string) => void;
   /** Compact header rendering; defaults to the labeled sidebar rendering. */
   readonly variant?: "sidebar" | "compact" | undefined;
 }
 
-function StatusNote({ status, errorMessage }: { readonly status: ModelPickerStatus; readonly errorMessage?: string | undefined }) {
+function StatusNote({ status, errorMessage, onRetry }: Pick<ModelPickerProps, "status" | "errorMessage" | "onRetry">) {
   if (status === "login-required") {
     return (
       <p className="px-2 text-sm text-muted">
@@ -35,9 +36,10 @@ function StatusNote({ status, errorMessage }: { readonly status: ModelPickerStat
   }
   if (status === "error") {
     return (
-      <p role="alert" className="px-2 text-sm text-danger">
-        {errorMessage ?? "Could not load models."}
-      </p>
+      <div className="flex min-w-0 flex-wrap items-center gap-2 px-2">
+        <p role="alert" className="text-sm text-danger">{errorMessage ?? "Could not load models."}</p>
+        {onRetry ? <button type="button" onClick={onRetry} className="billy-control text-xs">Reload models</button> : null}
+      </div>
     );
   }
   return null;
@@ -48,6 +50,7 @@ export function ModelPicker({
   models,
   selectedId,
   errorMessage,
+  onRetry,
   onSelect,
   variant,
 }: ModelPickerProps) {
@@ -56,7 +59,7 @@ export function ModelPicker({
   const selectId = useId();
 
   if (isModelPickerNoteStatus(status)) {
-    return <StatusNote status={status} errorMessage={errorMessage} />;
+    return <StatusNote status={status} errorMessage={errorMessage} onRetry={onRetry} />;
   }
 
   const selectable = models.filter(isModelSelectable);

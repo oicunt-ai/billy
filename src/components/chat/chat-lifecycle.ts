@@ -1,5 +1,6 @@
 import type { CompletionOutcome, RunCompletionInput } from "./chat-client.ts";
 import type { ChatErrorInfo, ChatMessage } from "./types.ts";
+import { deriveConversationTitle } from "./conversation-title.ts";
 
 type Session = "checking" | "authenticated" | "required" | "disabled";
 type Phase = "idle" | "history-loading" | "history-failed" | "preparing" | "waiting" |
@@ -15,6 +16,7 @@ interface ChatSnapshot {
   session: Session;
   phase: Phase;
   conversationId: string | null;
+  createdTitle: string | null;
   messages: readonly ChatMessage[];
   error: ChatErrorInfo | null;
   truncated: boolean;
@@ -22,7 +24,7 @@ interface ChatSnapshot {
 }
 
 interface ChatTransport {
-  create(signal: AbortSignal): Promise<string>;
+  create(signal: AbortSignal, title: string): Promise<string>;
   history(id: string, signal: AbortSignal): Promise<HistoryPage>;
   complete(input: RunCompletionInput): Promise<CompletionOutcome>;
 }
@@ -30,12 +32,16 @@ interface ChatTransport {
 export class SessionRequired extends Error {}
 
 const initial: ChatSnapshot = {
-  session: "checking", phase: "idle", conversationId: null, messages: [],
+  session: "checking", phase: "idle", conversationId: null, createdTitle: null, messages: [],
   error: null, truncated: false, clearSignal: 0,
 };
 
 export function isSending(phase: Phase) {
-  return phase === "preparing" || phase === "waiting" || phase === "streaming" || phase === "reconciling";
+  return canStopGeneration(phase) || phase === "reconciling";
+}
+
+export function canStopGeneration(phase: Phase) {
+  return phase === "preparing" || phase === "waiting" || phase === "streaming";
 }
 
 function sameText(left: ChatMessage, right: ChatMessage | undefined) {
@@ -46,6 +52,7 @@ export class ChatLifecycle {
   private state = initial;
   private readonly requests = new Map<RequestKey, AbortController>();
   private readonly listeners = new Set<() => void>();
+  private stopOwnedTurn: (() => Promise<void>) | null = null;
   private readonly transport: ChatTransport;
   private readonly clearSessionData: () => void;
 
@@ -82,12 +89,15 @@ export class ChatLifecycle {
   }
 
   finish(key: RequestKey, controller: AbortController) {
-    if (this.owns(key, controller)) this.requests.delete(key);
+    if (!this.owns(key, controller)) return;
+    this.requests.delete(key);
+    if (key === "transcript") this.stopOwnedTurn = null;
   }
 
   cancel(key: RequestKey) {
     const controller = this.requests.get(key);
     this.requests.delete(key);
+    if (key === "transcript") this.stopOwnedTurn = null;
     controller?.abort();
   }
 
@@ -116,7 +126,7 @@ export class ChatLifecycle {
   reset() {
     this.cancel("transcript");
     this.update({
-      phase: "idle", conversationId: null, messages: [], error: null, truncated: false,
+      phase: "idle", conversationId: null, createdTitle: null, messages: [], error: null, truncated: false,
       clearSignal: this.state.clearSignal + 1,
     });
   }
@@ -124,7 +134,7 @@ export class ChatLifecycle {
   async select(id: string) {
     if (isSending(this.state.phase) || this.state.session !== "authenticated") return;
     const owner = this.begin("transcript");
-    this.update({ phase: "history-loading", conversationId: id, messages: [], error: null, truncated: false });
+    this.update({ phase: "history-loading", conversationId: id, createdTitle: null, messages: [], error: null, truncated: false });
     try {
       const history = await this.transport.history(id, owner.signal);
       if (!this.owns("transcript", owner)) return;
@@ -146,6 +156,10 @@ export class ChatLifecycle {
       this.state.phase !== "history-failed";
   }
 
+  stop() {
+    if (canStopGeneration(this.state.phase)) return this.stopOwnedTurn?.();
+  }
+
   async send(text: string, model: string, modelName: string, refreshConversations: () => void) {
     const content = text.trim();
     if (!content || !this.canSend()) return;
@@ -161,15 +175,80 @@ export class ChatLifecycle {
     };
     let reply = assistant;
     let id = this.state.conversationId;
+    const finishTurn = () => {
+      if (!owns()) return;
+      this.finish("transcript", owner);
+      this.update({
+        phase: "completed",
+        messages: this.state.messages.map((message) =>
+          message.id === user.id || message.id === reply.id
+            ? { ...message, persistence: undefined, isStreaming: false } : message),
+      });
+    };
+    const reconcile = async (historyOwner: AbortController, conversationId: string, phase: "interrupted" | "failed", error: ChatErrorInfo) => {
+      const stillOwned = () => this.owns("transcript", historyOwner);
+      const local: ChatMessage[] = [{ ...user, persistence: "unconfirmed" }];
+      if (reply !== assistant) local.push({ ...reply, persistence: "interrupted", isStreaming: false });
+      this.update({ phase: "reconciling", messages: [...previousMessages, ...local], error });
+      try {
+        if (!stillOwned()) return;
+        const history = await this.transport.history(conversationId, historyOwner.signal);
+        if (!stillOwned()) return;
+        const offset = baseline.length;
+        const nextReply = history.messages[offset + 1];
+        // Only de-duplicate a matching newly visible turn in a complete history.
+        const reflected = !this.state.truncated && !history.hasMore &&
+          baseline.every((message, index) => sameText(message, history.messages[index])) &&
+          sameText(user, history.messages[offset]) && nextReply?.role === "assistant" &&
+          nextReply.content.startsWith(reply.content);
+        this.update({
+          phase, truncated: history.hasMore,
+          messages: reflected ? history.messages : [...history.messages, ...local],
+          error: { code: error.code, message: error.message + (history.hasMore
+            ? " Saved history is incomplete, so BILLY could not confirm this turn."
+            : " Saved history was refreshed.") },
+        });
+      } catch (cause) {
+        if (!stillOwned()) return;
+        if (cause instanceof SessionRequired) this.changeSession("required");
+        else this.update({
+          phase,
+          error: { code: error.code, message: error.message + " BILLY could not refresh saved history." },
+        });
+      } finally {
+        this.finish("transcript", historyOwner);
+      }
+    };
+
+    this.stopOwnedTurn = async () => {
+      if (!owns()) return;
+      if (id === null) {
+        this.cancel("transcript");
+        this.update({
+          phase: "interrupted",
+          messages: [...previousMessages, { ...user, persistence: "not-sent" }],
+          error: { code: "STOPPED", message: "Stopped before sending the message." },
+        });
+        // Creation may have committed before the client aborted.
+        refreshConversations();
+      } else {
+        const historyOwner = this.begin("transcript");
+        await reconcile(historyOwner, id, "interrupted", {
+          code: "STOPPED", message: "Stopped receiving the response.",
+        });
+      }
+    };
     this.update({
       phase: id === null ? "preparing" : "waiting", error: null,
       messages: [...this.state.messages, user], clearSignal: this.state.clearSignal + 1,
     });
 
     try {
+      if (!owns()) return;
       if (id === null) {
+        const title = deriveConversationTitle(content);
         try {
-          id = await this.transport.create(owner.signal);
+          id = await this.transport.create(owner.signal, title);
         } catch (error) {
           if (!owns()) return;
           if (error instanceof SessionRequired) this.changeSession("required");
@@ -179,7 +258,8 @@ export class ChatLifecycle {
               messages: [...this.state.messages.slice(0, -1), { ...user, persistence: "not-sent" }],
               error: {
                 code: "CREATE_FAILED",
-                message: error instanceof Error ? error.message : "Could not start a conversation.",
+                message: (error instanceof Error ? error.message : "Could not start a conversation.") +
+                  " Your message was not sent. You can copy it from the conversation.",
               },
             });
             refreshConversations();
@@ -187,15 +267,17 @@ export class ChatLifecycle {
           return;
         }
         if (!owns()) return;
-        this.update({ conversationId: id, phase: "waiting" });
+        this.update({ conversationId: id, createdTitle: title, phase: "waiting" });
         refreshConversations();
       }
 
       let outcome: CompletionOutcome;
       try {
+        if (!owns()) return;
         outcome = await this.transport.complete({
           body: { conversationId: id, model, message: content },
           signal: owner.signal,
+          onFinish: finishTurn,
           onToken: (delta) => {
             if (!owns() || (this.state.phase !== "waiting" && this.state.phase !== "streaming")) return;
             const first = reply === assistant;
@@ -209,12 +291,7 @@ export class ChatLifecycle {
       }
       if (!owns()) return;
       if (outcome.ok) {
-        this.update({
-          phase: "completed",
-          messages: this.state.messages.map((message) =>
-            message.id === user.id || message.id === reply.id
-              ? { ...message, persistence: undefined, isStreaming: false } : message),
-        });
+        finishTurn();
         return;
       }
       if (outcome.code === "AUTH_REQUIRED") {
@@ -224,35 +301,7 @@ export class ChatLifecycle {
 
       const phase = ["ABORTED", "STREAM_INTERRUPTED", "STREAM_FAILED", "STREAM_PROTOCOL_ERROR", "CONNECTION_FAILED"]
         .includes(outcome.code) ? "interrupted" : "failed";
-      const local: ChatMessage[] = [{ ...user, persistence: "unconfirmed" }];
-      if (reply !== assistant) local.push({ ...reply, persistence: "interrupted", isStreaming: false });
-      this.update({ phase: "reconciling", messages: [...previousMessages, ...local], error: outcome });
-      try {
-        const history = await this.transport.history(id, owner.signal);
-        if (!owns()) return;
-        const offset = baseline.length;
-        // De-duplicate only a matching newly visible turn in a complete transcript.
-        // The history API does not identify which completion produced that turn.
-        const nextReply = history.messages[offset + 1];
-        const reflected = !this.state.truncated && !history.hasMore &&
-          baseline.every((message, index) => sameText(message, history.messages[index])) &&
-          sameText(user, history.messages[offset]) && nextReply?.role === "assistant" &&
-          nextReply.content.startsWith(reply.content);
-        this.update({
-          phase, truncated: history.hasMore,
-          messages: reflected ? history.messages : [...history.messages, ...local],
-          error: { code: outcome.code, message: outcome.message + (history.hasMore
-            ? " Saved history is incomplete, so BILLY could not confirm this turn."
-            : " Saved history was refreshed.") },
-        });
-      } catch (error) {
-        if (!owns()) return;
-        if (error instanceof SessionRequired) this.changeSession("required");
-        else this.update({
-          phase,
-          error: { code: outcome.code, message: outcome.message + " BILLY could not refresh saved history." },
-        });
-      }
+      await reconcile(owner, id, phase, outcome);
     } finally {
       this.finish("transcript", owner);
     }

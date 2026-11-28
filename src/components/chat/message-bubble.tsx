@@ -18,6 +18,7 @@ export const MessageBubble = memo(function MessageBubble({ message }: { message:
         <div data-testid={"message-" + message.id} className="billy-user-message max-w-[90%] whitespace-pre-wrap wrap-anywhere px-4 py-2.5 sm:max-w-[75%]">
           <span className="sr-only">You said: </span>{message.content}
         </div>
+        <MessageCopyButton text={message.content} label="user message" />
         {label || message.timestamp ? <p className="text-xs text-secondary-text">{[label, message.timestamp].filter(Boolean).join(" · ")}</p> : null}
       </div>
     );
