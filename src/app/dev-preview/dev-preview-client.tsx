@@ -232,6 +232,7 @@ export function DevPreviewClient() {
         searchInputRef={sidebar.searchInputRef}
         historyNavRef={sidebar.historyNavRef}
         onExpand={sidebar.expand}
+        appearanceRef={sidebar.appearanceRef}
         onCloseMobile={() => {
           setMobileOpen(false);
           menuButtonRef.current?.focus();

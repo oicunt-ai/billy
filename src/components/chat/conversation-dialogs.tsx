@@ -21,6 +21,8 @@ function Modal({
   readonly children: ReactNode;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
+  const fallbackRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -28,9 +30,16 @@ function Modal({
       return;
     }
     if (open && !dialog.open) {
+      openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      fallbackRef.current = openerRef.current?.closest("nav, header") ?? null;
       dialog.showModal();
     } else if (!open && dialog.open) {
       dialog.close();
+      if (document.activeElement === document.body) {
+        const opener = openerRef.current;
+        if (opener?.isConnected) opener.focus();
+        if (document.activeElement === document.body) fallbackRef.current?.focus();
+      }
     }
   }, [open]);
 
@@ -47,7 +56,7 @@ function Modal({
           onCancel();
         }
       }}
-      className="m-auto w-[min(26rem,calc(100vw-2rem))] rounded-2xl border border-hairline bg-raised p-5 text-ink shadow-xl backdrop:bg-black/50"
+      className="m-auto w-[min(26rem,calc(100vw-2rem))] rounded-2xl border border-divider bg-surface p-5 text-primary-text shadow-xl backdrop:bg-black/50"
     >
       {children}
     </dialog>
@@ -95,7 +104,7 @@ export function RenameDialog({
           }
         }}
       >
-        <h2 id={headingId} className="text-base font-semibold text-ink">
+        <h2 id={headingId} className="text-base font-semibold text-primary-text">
           Rename chat
         </h2>
         <label htmlFor={`${headingId}-title`} className="sr-only">
@@ -109,10 +118,10 @@ export function RenameDialog({
           maxLength={MAX_CONVERSATION_TITLE_LENGTH}
           onChange={(event) => onChange(event.target.value)}
           autoComplete="off"
-          className="mt-3 w-full rounded-xl border border-hairline bg-raised px-3 py-2 text-sm text-ink focus:border-silver focus:outline-none focus:ring-1 focus:ring-silver/60"
+          className="billy-control mt-3 w-full text-sm"
         />
         {error !== null ? (
-          <p role="alert" className="mt-2 text-xs text-red-600">
+          <p role="alert" className="mt-2 text-xs text-danger">
             {error}
           </p>
         ) : null}
@@ -120,14 +129,14 @@ export function RenameDialog({
           <button
             type="button"
             onClick={onCancel}
-            className="rounded-lg px-3 py-2 text-sm font-medium text-ink transition-colors hover:bg-wash focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-muted"
+            className="billy-control text-sm"
           >
             Cancel
           </button>
           <button
             type="submit"
             disabled={!canSave}
-            className="rounded-lg bg-ink px-3 py-2 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-muted"
+            className="billy-control billy-primary text-sm"
           >
             {saving ? "Saving…" : "Save"}
           </button>
@@ -158,15 +167,15 @@ export function DeleteDialog({
 
   return (
     <Modal open={open} labelledBy={headingId} onCancel={onCancel}>
-      <h2 id={headingId} className="text-base font-semibold text-ink">
+      <h2 id={headingId} className="text-base font-semibold text-primary-text">
         Delete chat
       </h2>
-      <p className="mt-2 text-sm text-ink">
+      <p className="mt-2 wrap-anywhere text-sm text-primary-text">
         Delete “{conversationTitle}”? It will no longer appear in your
         conversation history.
       </p>
       {error !== null ? (
-        <p role="alert" className="mt-2 text-xs text-red-600">
+        <p role="alert" className="mt-2 text-xs text-danger">
           {error}
         </p>
       ) : null}
@@ -174,7 +183,7 @@ export function DeleteDialog({
         <button
           type="button"
           onClick={onCancel}
-          className="rounded-lg px-3 py-2 text-sm font-medium text-ink transition-colors hover:bg-wash focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-muted"
+          className="billy-control text-sm"
         >
           Cancel
         </button>
@@ -182,7 +191,7 @@ export function DeleteDialog({
           type="button"
           onClick={onConfirm}
           disabled={pending}
-          className="rounded-lg bg-red-600 px-3 py-2 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-muted"
+          className="billy-control billy-danger text-sm font-semibold"
         >
           {pending ? "Deleting…" : "Delete chat"}
         </button>

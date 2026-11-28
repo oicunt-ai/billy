@@ -5,6 +5,7 @@ import {
   Sidebar,
   useSidebarCollapse,
 } from "./sidebar";
+import { ChatHeader } from "./chat-header";
 import { MessageList } from "./message-list";
 import { Composer } from "./composer";
 import { DevLogin } from "./dev-login";
@@ -231,6 +232,17 @@ export function ChatShell() {
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const selectRequestRef = useRef(0);
   const sidebar = useSidebarCollapse();
+  const { collapseButtonRef, expandButtonRef } = sidebar;
+  const closeMobileDrawer = useCallback(() => {
+    setMobileOpen(false);
+    requestAnimationFrame(() => {
+      if (matchMedia("(min-width: 48rem)").matches) {
+        (collapseButtonRef.current ?? expandButtonRef.current)?.focus();
+      } else {
+        menuButtonRef.current?.focus();
+      }
+    });
+  }, [collapseButtonRef, expandButtonRef]);
 
   // Header actions belong to a persisted conversation, so they appear only
   // once the list carries the active conversation.
@@ -401,7 +413,7 @@ export function ChatShell() {
     setMessagesTruncated(false);
     setStatus("loading");
     setError(null);
-    setMobileOpen(false);
+    if (mobileOpen) closeMobileDrawer();
     try {
       const response = await fetch(
         `/api/conversations/${encodeURIComponent(id)}/messages`,
@@ -556,7 +568,7 @@ export function ChatShell() {
 
   function handleNewChat() {
     resetToEmptyChat();
-    setMobileOpen(false);
+    if (mobileOpen) closeMobileDrawer();
   }
 
   async function handleTogglePin(conversation: PublicConversation) {
@@ -675,7 +687,8 @@ export function ChatShell() {
         ? "No selectable model available."
         : "";
 
-  return (    <div className="flex h-dvh bg-paper text-ink">
+  return (
+    <div className="billy-shell flex h-dvh min-w-0 overflow-hidden bg-canvas text-primary-text">
       <Sidebar
         mobileOpen={mobileOpen}
         collapsed={sidebar.collapsed}
@@ -685,11 +698,8 @@ export function ChatShell() {
         searchInputRef={sidebar.searchInputRef}
         historyNavRef={sidebar.historyNavRef}
         onExpand={sidebar.expand}
-        onCloseMobile={() => {
-          setMobileOpen(false);
-          // Restore focus to the trigger that opened the drawer.
-          menuButtonRef.current?.focus();
-        }}
+        appearanceRef={sidebar.appearanceRef}
+        onCloseMobile={closeMobileDrawer}
         onNewChat={handleNewChat}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
@@ -698,6 +708,7 @@ export function ChatShell() {
           <div>
             <ConversationList
               status={convListStatus}
+              searching={searchQuery.trim() !== ""}
               conversations={visibleConversations}
               activeId={conversationId}
               hasMore={convHasMore}
@@ -706,10 +717,10 @@ export function ChatShell() {
               onSelect={(id) => void handleSelectConversation(id)}
               onRename={openRename}
               onDelete={openDelete}
-              onTogglePin={(conversation) => void handleTogglePin(conversation)}
+              onTogglePin={handleTogglePin}
             />
             {actionError !== null ? (
-              <p role="alert" className="px-3 pt-3 text-xs text-red-300">
+              <p role="alert" className="px-3 pt-3 text-xs text-danger">
                 {actionError}
               </p>
             ) : null}
@@ -718,64 +729,13 @@ export function ChatShell() {
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Mobile: hamburger + centered BILLY wordmark + New Chat, with the
-            model selector on a second compact row. */}
-        <header className="bg-raised px-2 sm:px-6 md:border-b md:border-hairline">
-          <div className="relative flex h-12 items-center justify-between md:hidden">
-            <button
-              ref={menuButtonRef}
-              type="button"
-              onClick={() => setMobileOpen(true)}
-              aria-label="Open sidebar"
-              aria-expanded={mobileOpen}
-              className="-ml-1 flex h-11 w-11 items-center justify-center rounded-lg text-ink hover:bg-wash focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-muted"
-            >
-              <svg
-                aria-hidden="true"
-                width="20"
-                height="20"
-                viewBox="0 0 20 20"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-              >
-                <line x1="3" y1="5" x2="17" y2="5" />
-                <line x1="3" y1="10" x2="17" y2="10" />
-                <line x1="3" y1="15" x2="17" y2="15" />
-              </svg>
-            </button>
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 text-[15px] font-bold tracking-[0.18em] text-ink"
-            >
-              BILLY
-            </span>
-            <button
-              type="button"
-              onClick={handleNewChat}
-              title="New chat"
-              aria-label="New chat"
-              className="-mr-1 flex h-11 w-11 items-center justify-center rounded-lg text-ink hover:bg-wash focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-muted"
-            >
-              <svg
-                aria-hidden="true"
-                width="20"
-                height="20"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M12 20h9" />
-                <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z" />
-              </svg>
-            </button>
-          </div>
-          {/* Centered model selector row (mobile only). */}
-          <div className="flex items-center justify-center pb-2 md:hidden">
+        <ChatHeader
+          title={activeConversationTitle}
+          mobileOpen={mobileOpen}
+          menuButtonRef={menuButtonRef}
+          onOpenMenu={() => setMobileOpen(true)}
+          onNewChat={handleNewChat}
+          modelPicker={
             <ModelPicker
               variant="compact"
               status={modelsStatus}
@@ -784,22 +744,11 @@ export function ChatShell() {
               errorMessage={modelsError}
               onSelect={setSelectedModelId}
             />
-          </div>
-
-          {/* Desktop top bar: conversation title on the lead side and, for
-              a saved conversation, its Pin / Rename / Delete menu. New chat
-              stays in the sidebar and the collapsed rail. */}
-          <div className="hidden h-14 items-center justify-between gap-4 md:flex">
-            <p
-              className="min-w-0 truncate text-sm font-semibold text-ink"
-              title={activeConversationTitle}
-            >
-              {activeConversationTitle}
-            </p>
-            {activeConversation !== null ? (
-              <ConversationMenu
+          }
+          actions={activeConversation === null ? null : (
+            <ConversationMenu
                 label="Conversation actions"
-                triggerClassName="-mr-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-ink transition-colors hover:bg-wash focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-muted"
+                triggerClassName="billy-nav-button inline-flex items-center size-11 justify-center"
                 items={[
                   {
                     key: "pin",
@@ -819,9 +768,8 @@ export function ChatShell() {
                   },
                 ]}
               />
-            ) : null}
-          </div>
-        </header>
+          )}
+        />
 
         {modelsStatus === "login-required" ? (
           <DevLogin
@@ -850,16 +798,6 @@ export function ChatShell() {
           disabledReason={sendReason}
           onSend={(text) => void handleSend(text)}
           clearSignal={clearSignal}
-          modelControl={
-            <ModelPicker
-              variant="compact"
-              status={modelsStatus}
-              models={models}
-              selectedId={selectedModelId}
-              errorMessage={modelsError}
-              onSelect={setSelectedModelId}
-            />
-          }
         />
       </div>
 

@@ -19,7 +19,6 @@ interface ModelPickerProps {
 }
 
 function StatusNote({ status, errorMessage }: { readonly status: ModelPickerStatus; readonly errorMessage?: string | undefined }) {
-  // Notes render in the light header; colors target light surfaces.
   if (status === "login-required") {
     return (
       <p className="px-2 text-sm text-muted">
@@ -36,7 +35,7 @@ function StatusNote({ status, errorMessage }: { readonly status: ModelPickerStat
   }
   if (status === "error") {
     return (
-      <p role="alert" className="px-2 text-sm text-red-700">
+      <p role="alert" className="px-2 text-sm text-danger">
         {errorMessage ?? "Could not load models."}
       </p>
     );
@@ -74,7 +73,7 @@ export function ModelPicker({
           disabled={status === "loading" || selectable.length === 0}
           onChange={(event) => onSelect(event.target.value)}
           aria-label={selected !== undefined ? `Model: ${selected.displayName}` : "Model"}
-          className="appearance-none max-w-56 cursor-pointer truncate rounded-full border border-hairline bg-raised pl-3.5 pr-8 py-1.5 text-xs sm:text-sm font-medium text-ink hover:bg-wash focus:border-ink focus:outline-none focus:ring-1 focus:ring-ink transition-colors disabled:cursor-not-allowed disabled:opacity-60"
+          className="billy-focus max-w-full cursor-pointer appearance-none truncate rounded-lg border border-divider bg-surface py-1.5 pl-3 pr-8 text-sm font-medium text-primary-text transition-colors hover:bg-[var(--billy-hover)] disabled:cursor-not-allowed disabled:opacity-60"
         >
           {status === "loading" ? (
             <option value="">Loading…</option>

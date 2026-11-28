@@ -78,7 +78,7 @@ export function DevLogin({ onSuccess }: DevLoginProps) {
         </button>
       </form>
       {error !== null ? (
-        <p role="alert" className="mx-auto mt-2 w-full max-w-3xl text-sm text-red-700">
+        <p role="alert" className="mx-auto mt-2 w-full max-w-3xl text-sm text-danger">
           {error}
         </p>
       ) : (

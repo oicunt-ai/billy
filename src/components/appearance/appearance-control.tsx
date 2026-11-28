@@ -34,7 +34,7 @@ function getPreference() {
   return parseAppearance(document.documentElement.dataset.appearance);
 }
 
-export function AppearanceControl() {
+export function AppearanceControl({ compact = false }: { compact?: boolean }) {
   const preference = useSyncExternalStore(subscribe, getPreference, () => "system" as const);
   return (
     <fieldset>
@@ -46,7 +46,8 @@ export function AppearanceControl() {
             <button
               key={mode}
               type="button"
-              className="billy-control inline-flex items-center gap-2"
+              className={compact ? "billy-control billy-icon" : "billy-control inline-flex items-center gap-2"}
+              title={compact ? label : undefined}
               aria-pressed={preference === mode}
               onClick={() => {
                 persistAppearance(mode, () => window.localStorage);
@@ -54,7 +55,7 @@ export function AppearanceControl() {
               }}
             >
               <Icon size={16} strokeWidth={1.75} aria-hidden="true" />
-              {label}
+              <span className={compact ? "sr-only" : undefined}>{label}</span>
             </button>
           );
         })}

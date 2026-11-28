@@ -40,3 +40,24 @@ export function groupConversations(conversations: readonly PublicConversation[])
   }
   return { pinned, others };
 }
+
+/** Group by local calendar day and keep server order within each group. */
+export function groupConversationHistory(conversations: readonly PublicConversation[], now: Date) {
+  const { pinned, others } = groupConversations(conversations);
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
+  const lastWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7).getTime();
+  const groups = [
+    { label: "Pinned", conversations: [...pinned] },
+    { label: "Today", conversations: [] as PublicConversation[] },
+    { label: "Yesterday", conversations: [] as PublicConversation[] },
+    { label: "Previous 7 days", conversations: [] as PublicConversation[] },
+    { label: "Older", conversations: [] as PublicConversation[] },
+  ];
+  for (const conversation of others) {
+    const updated = Date.parse(conversation.updatedAt);
+    const index = updated >= today ? 1 : updated >= yesterday ? 2 : updated >= lastWeek ? 3 : 4;
+    groups[index]?.conversations.push(conversation);
+  }
+  return groups.filter((group) => group.conversations.length !== 0);
+}

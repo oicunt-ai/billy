@@ -245,3 +245,31 @@ body {
 .billy-primary:enabled:active { background: var(--billy-button-active); }
 .billy-danger { color: var(--billy-danger); }
 .billy-icon { display: inline-grid; width: 36px; padding: 0; place-items: center; }
+
+/* Map existing chat colors to the shell palette during incremental migration. */
+.billy-shell {
+  --color-paper: var(--billy-canvas);
+  --color-raised: var(--billy-surface);
+  --color-wash: var(--billy-hover);
+  --color-ink: var(--billy-text);
+  --color-muted: var(--billy-secondary);
+  --color-hairline: var(--billy-border);
+}
+.billy-sidebar {
+  --billy-rail-width: 56px;
+  width: var(--billy-sidebar-width);
+  transition: width var(--billy-motion) ease;
+}
+.billy-sidebar[data-collapsed="true"] { width: var(--billy-rail-width); }
+.billy-focus:focus-visible,
+.billy-nav-button:focus-visible {
+  outline: 2px solid var(--billy-focus);
+  outline-offset: -2px;
+}
+.billy-nav-button {
+  border-radius: var(--billy-radius);
+  transition: background-color var(--billy-motion) ease;
+}
+.billy-nav-button:enabled:hover { background: var(--billy-hover); }
+.billy-nav-button:enabled:active { background: var(--billy-active); }
+.billy-nav-button:disabled { opacity: 0.55; cursor: not-allowed; }

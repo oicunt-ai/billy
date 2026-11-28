@@ -14,7 +14,7 @@ export function ChatError({ error, onRetry }: ChatErrorProps) {
   return (
     <div
       role="alert"
-      className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900 dark:border-red-900 dark:bg-red-950 dark:text-red-100"
+      className="rounded-2xl border border-divider bg-[var(--billy-error-surface)] px-4 py-3 text-sm text-red-900 dark:border-red-900 dark:bg-red-950 dark:text-red-100"
     >
       <p className="font-semibold">Something went wrong</p>
       <p className="mt-1">

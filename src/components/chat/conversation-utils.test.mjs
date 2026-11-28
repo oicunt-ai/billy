@@ -12,6 +12,7 @@ import {
   conversationTitle,
   filterConversations,
   groupConversations,
+  groupConversationHistory,
 } from "./conversation-utils.ts";
 
 function conversation(id, { title = null, pinned = false } = {}) {
@@ -82,4 +83,27 @@ describe("conversationTitle", () => {
     assert.equal(conversationTitle(conversation("a", { title: null })), "Untitled conversation");
     assert.equal(conversationTitle(conversation("a", { title: "" })), "Untitled conversation");
   });
+});
+
+it("groups pinned and dated history in local calendar order without sorting rows", () => {
+  const now = new Date(2026, 10, 8, 12);
+  const entry = (id, day, pinned = false) => ({
+    ...conversation(id, { pinned }),
+    updatedAt: new Date(2026, 10, day, 11).toISOString(),
+  });
+  const rows = [
+    entry("today-first", 8), entry("seven-days", 1), entry("pinned", 1, true),
+    entry("yesterday", 7), entry("today-second", 8), entry("older", 0),
+    { ...entry("invalid", 1), updatedAt: "invalid" },
+  ];
+  assert.deepEqual(groupConversationHistory(rows, now).map(({ label, conversations }) => [
+    label, conversations.map(({ id }) => id),
+  ]), [
+    ["Pinned", ["pinned"]],
+    ["Today", ["today-first", "today-second"]],
+    ["Yesterday", ["yesterday"]],
+    ["Previous 7 days", ["seven-days"]],
+    ["Older", ["older", "invalid"]],
+  ]);
+  assert.deepEqual(groupConversationHistory([], now), []);
 });
