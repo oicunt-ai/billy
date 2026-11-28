@@ -15,9 +15,7 @@
   --font-mono: var(--font-geist-mono), ui-monospace, monospace;
 }
 
-:root {
-  color-scheme: light dark;
-}
+
 
 body {
   background: var(--color-paper);
@@ -130,3 +128,120 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* BILLY 1.0 roles. Legacy chat utilities above remain during migration. */
+@theme inline {
+  --color-canvas: var(--billy-canvas);
+  --color-sidebar: var(--billy-sidebar);
+  --color-surface: var(--billy-surface);
+  --color-divider: var(--billy-border);
+  --color-primary-text: var(--billy-text);
+  --color-secondary-text: var(--billy-secondary);
+  --color-selected: var(--billy-selected);
+  --color-focus: var(--billy-focus);
+  --color-danger: var(--billy-danger);
+}
+
+:root {
+  color-scheme: light;
+  --billy-canvas: #fafaf9;
+  --billy-sidebar: #f0f0ee;
+  --billy-surface: #ffffff;
+  --billy-border: #e4e4e7;
+  --billy-text: #18181b;
+  --billy-secondary: #64646e;
+  --billy-control-border: #767680;
+  --billy-hover: #ececeb;
+  --billy-active: #dededc;
+  --billy-selected: #dddeda;
+  --billy-disabled: #ebebe9;
+  --billy-button: #242427;
+  --billy-button-hover: #37373c;
+  --billy-button-active: #48484e;
+  --billy-button-text: #ffffff;
+  --billy-focus: #365fa6;
+  --billy-danger: #9f252c;
+  --billy-error-surface: #fceced;
+  --billy-success: #216442;
+  --billy-user: #eaeae7;
+  --billy-code: #222225;
+  --billy-code-text: #f2f2f3;
+  --billy-inline-code: #ededeb;
+  --billy-sidebar-width: 260px;
+  --billy-chat-width: 800px;
+  --billy-composer-width: var(--billy-chat-width);
+  --billy-space: 4px;
+  --billy-radius: 8px;
+  --billy-surface-radius: 12px;
+  --billy-composer-radius: 20px;
+  --billy-motion: 160ms;
+  --billy-heading: 1.5rem;
+  --billy-body: 0.9375rem;
+  --billy-label: 0.8125rem;
+  --billy-code-size: 0.875rem;
+}
+
+/* CSS resolves System on first paint and responds to OS changes directly. */
+
+
+:root[data-appearance="dark"] {
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-appearance="light"]) {
+    color-scheme: dark;
+  }
+}
+
+:root {
+  --billy-canvas: light-dark(#fafaf9, #181818);
+  --billy-sidebar: light-dark(#f0f0ee, #141414);
+  --billy-surface: light-dark(#ffffff, #242424);
+  --billy-border: light-dark(#e4e4e7, #363636);
+  --billy-text: light-dark(#18181b, #fafafa);
+  --billy-secondary: light-dark(#64646e, #a1a1aa);
+  --billy-control-border: light-dark(#767680, #81818a);
+  --billy-hover: light-dark(#ececeb, #303030);
+  --billy-active: light-dark(#dededc, #3a3a3a);
+  --billy-selected: light-dark(#dddeda, #36383a);
+  --billy-disabled: light-dark(#ebebe9, #303030);
+  --billy-button: light-dark(#242427, #f0f0ee);
+  --billy-button-hover: light-dark(#37373c, #dededc);
+  --billy-button-active: light-dark(#48484e, #cececc);
+  --billy-button-text: light-dark(#ffffff, #18181b);
+  --billy-focus: light-dark(#365fa6, #a9c7ff);
+  --billy-danger: light-dark(#9f252c, #ffacb0);
+  --billy-error-surface: light-dark(#fceced, #3a2527);
+  --billy-success: light-dark(#216442, #92dbad);
+  --billy-user: light-dark(#eaeae7, #303032);
+  --billy-inline-code: light-dark(#ededeb, #323235);
+}
+
+.billy-legacy-palette { color-scheme: light; }
+
+.billy-surface {
+  background: var(--billy-surface);
+  border: 1px solid var(--billy-border);
+  border-radius: var(--billy-surface-radius);
+}
+
+.billy-control {
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid var(--billy-control-border);
+  border-radius: var(--billy-radius);
+  background: var(--billy-surface);
+  color: var(--billy-text);
+  transition: background-color var(--billy-motion), color var(--billy-motion);
+}
+
+.billy-control:enabled:hover { background: var(--billy-hover); }
+.billy-control:enabled:active { background: var(--billy-active); }
+.billy-control[aria-pressed="true"] { background: var(--billy-selected); font-weight: 600; }
+.billy-control:focus-visible { outline: 2px solid var(--billy-focus); outline-offset: 3px; }
+.billy-control:disabled { background: var(--billy-disabled); color: var(--billy-secondary); cursor: not-allowed; }
+.billy-primary { background: var(--billy-button); color: var(--billy-button-text); border-color: transparent; }
+.billy-primary:enabled:hover { background: var(--billy-button-hover); }
+.billy-primary:enabled:active { background: var(--billy-button-active); }
+.billy-danger { color: var(--billy-danger); }
+.billy-icon { display: inline-grid; width: 36px; padding: 0; place-items: center; }

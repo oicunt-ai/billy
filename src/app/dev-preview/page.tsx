@@ -1,4 +1,5 @@
 import { notFound } from "next/navigation";
+import { DesignSystemPreview } from "./design-system-preview";
 import { DevPreviewClient } from "./dev-preview-client";
 
 /**
@@ -9,5 +10,10 @@ export default function DevPreviewPage() {
   if (process.env.NODE_ENV === "production") {
     notFound();
   }
-  return <DevPreviewClient />;
+  return (
+    <>
+      <DesignSystemPreview />
+      <div className="billy-legacy-palette"><DevPreviewClient /></div>
+    </>
+  );
 }

@@ -21,8 +21,14 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html
       lang="en"
+      suppressHydrationWarning
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
+      <head>
+        {/* The same-origin script blocks parsing so the stored preference is set before paint. */}
+        {/* eslint-disable-next-line @next/next/no-sync-scripts */}
+        <script src="/appearance-init.js" />
+      </head>
       <body className="min-h-full flex flex-col">{children}</body>
     </html>
   );
