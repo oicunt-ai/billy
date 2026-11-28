@@ -369,28 +369,26 @@ export function DevPreviewClient() {
           </div>
         </header>
 
-        <main className="flex min-h-0 flex-1 flex-col">
-          <MessageList
-            messages={activeId !== null ? FIXTURE_MESSAGES : []}
-            status="idle"
-            error={null}
+        <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {activeId !== null ? (
+            <MessageList conversationId={activeId} messages={FIXTURE_MESSAGES} status="idle" error={null} />
+          ) : null}
+          <Composer
+            welcome={activeId === null}
+            disabled={false}
+            disabledReason=""
+            modelControl={
+              <ModelPicker
+                variant="compact"
+                status="ready"
+                models={FIXTURE_MODELS}
+                selectedId="gpt-oss-20b"
+                onSelect={() => {}}
+              />
+            }
+            onSend={() => {}}
           />
         </main>
-
-        <Composer
-          disabled={false}
-          disabledReason=""
-          modelControl={
-            <ModelPicker
-              variant="compact"
-              status="ready"
-              models={FIXTURE_MODELS}
-              selectedId="gpt-oss-20b"
-              onSelect={() => {}}
-            />
-          }
-          onSend={() => {}}
-        />
       </div>
 
       <RenameDialog

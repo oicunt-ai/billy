@@ -1,10 +1,7 @@
 import Image from "next/image";
+import { memo } from "react";
 import type { ChatMessage } from "./types";
 import { MessageCopyButton, MessageMarkdown } from "./message-markdown";
-
-interface MessageBubbleProps {
-  readonly message: ChatMessage;
-}
 
 const persistenceLabels = {
   pending: "Pending",
@@ -13,102 +10,33 @@ const persistenceLabels = {
   interrupted: "Interrupted · save status unknown",
 };
 
-export function StreamingContent({ message }: MessageBubbleProps) {
-  return (
-    <span className="whitespace-pre-wrap break-words">
-      {message.content}
-      {message.isStreaming === true ? (
-        <span
-          aria-hidden="true"
-          className="ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 animate-pulse bg-current"
-        />
-      ) : null}
-    </span>
-  );
-}
-
-function AssistantHeader({ message }: MessageBubbleProps) {
-  const hasModel = message.model !== undefined && message.model !== "";
-  const hasTime = message.timestamp !== undefined && message.timestamp !== "";
-  // Copy is a real, always-available action, so the row exists for it too —
-  // that keeps attribution and copy on one stable line instead of the copy
-  // only appearing on turns that happen to carry a model name.
-  const showCopy = message.isStreaming !== true && message.content !== "";
-
-  if (!hasModel && !hasTime && !showCopy) {
-    return null;
-  }
-
-  return (
-    <div className="mb-2 flex min-h-8 items-center gap-2">
-      {hasModel ? (
-        <span className="shrink-0 text-[13px] font-semibold text-ink">
-          {message.model}
-        </span>
-      ) : null}
-      {hasTime ? (
-        <span className="shrink-0 text-xs text-muted">{message.timestamp}</span>
-      ) : null}
-      {showCopy ? (
-        <>
-          <span aria-hidden="true" className="h-4 w-px shrink-0 bg-hairline" />
-          <span className="shrink-0 inline-flex">
-            <MessageCopyButton text={message.content} />
-          </span>
-        </>
-      ) : null}
-    </div>
-  );
-}
-
-export function MessageBubble({ message }: MessageBubbleProps) {
+export const MessageBubble = memo(function MessageBubble({ message }: { message: ChatMessage }) {
   const label = message.persistence && persistenceLabels[message.persistence];
   if (message.role === "user") {
     return (
-      <div className="flex flex-col items-end">
-        <div
-          data-testid={`message-${message.id}`}
-          className="max-w-[85%] rounded-2xl rounded-br-sm bg-wash px-4 py-2.5 text-sm leading-relaxed text-ink sm:max-w-[65%] sm:text-[15px]"
-        >
-          <span className="sr-only">You said: </span>
-          <StreamingContent message={message} />
+      <div className="flex min-w-0 flex-col items-end gap-1">
+        <div data-testid={"message-" + message.id} className="billy-user-message max-w-[90%] whitespace-pre-wrap wrap-anywhere px-4 py-2.5 sm:max-w-[75%]">
+          <span className="sr-only">You said: </span>{message.content}
         </div>
-        {label ? <p className="mt-1 text-xs text-muted">{label}</p> : null}
-        {message.timestamp !== undefined && message.timestamp !== "" ? (
-          <span className="mt-1.5 pr-1 text-[11px] text-muted">
-            {message.timestamp}
-          </span>
-        ) : null}
+        {label || message.timestamp ? <p className="text-xs text-secondary-text">{[label, message.timestamp].filter(Boolean).join(" · ")}</p> : null}
       </div>
     );
   }
-
   return (
-    <div className="group flex justify-start gap-3">
-      {/* 32px avatar, top-aligned to the 32px metadata row below it. */}
-      <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-black">
-        <Image
-          src="/oi-logo.png"
-          alt="BILLY"
-          width={32}
-          height={32}
-          className="rounded-full"
-        />
+    <article aria-label="BILLY response" className="min-w-0">
+      <div className="mb-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        <Image src="/oi-logo.png" alt="" width={24} height={24} className="rounded-full" />
+        <span className="text-sm font-semibold">BILLY</span>
+        {message.model ? <span className="wrap-anywhere text-xs text-secondary-text">{message.model}</span> : null}
+        {message.timestamp ? <span className="text-xs text-secondary-text">{message.timestamp}</span> : null}
       </div>
-      <div
-        data-testid={`message-${message.id}`}
-        aria-live={message.isStreaming === true ? "polite" : undefined}
-        className="min-w-0 flex-1 max-w-[92%] sm:max-w-[85%]"
-      >
-        <span className="sr-only">BILLY said: </span>
-        <AssistantHeader message={message} />
-        {label ? <p className="mb-1 text-xs text-muted">{label}</p> : null}
-        {message.isStreaming === true ? (
-          <StreamingContent message={message} />
-        ) : (
-          <MessageMarkdown text={message.content} />
-        )}
+      {label && label !== "Pending" ? <p className="mb-2 text-xs text-secondary-text">{label}</p> : null}
+      <div data-testid={"message-" + message.id} className="min-w-0">
+        {message.isStreaming
+          ? <div className="whitespace-pre-wrap wrap-anywhere text-[0.9375rem] leading-7">{message.content}</div>
+          : <MessageMarkdown text={message.content} />}
       </div>
-    </div>
+      {!message.isStreaming && message.content ? <div className="mt-1.5"><MessageCopyButton text={message.content} /></div> : null}
+    </article>
   );
-}
+});

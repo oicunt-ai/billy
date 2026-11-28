@@ -28,3 +28,29 @@ export function codeTextOf(children: CodeChild): string {
   }
   return "";
 }
+
+export function originalCode(markdownCode: string) {
+  // Markdown inserts one trailing newline when constructing the code element.
+  return markdownCode.replace(/\n$/, "");
+}
+
+export function markdownImageLink(src: unknown) {
+  if (typeof src !== "string" || !/^https?:\/\//i.test(src)) return undefined;
+  try {
+    const url = new URL(src);
+    if (url.protocol === "https:" || url.protocol === "http:") return url.href;
+  } catch {
+    // Keep alternative text when the destination is invalid.
+  }
+  return undefined;
+}
+
+export async function copyText(text: string, clipboard: Pick<Clipboard, "writeText"> | undefined) {
+  try {
+    if (!clipboard) return "failed";
+    await clipboard.writeText(text);
+    return "copied";
+  } catch {
+    return "failed";
+  }
+}

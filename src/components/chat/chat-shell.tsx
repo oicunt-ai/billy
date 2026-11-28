@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   Sidebar,
   useSidebarCollapse,
@@ -309,6 +309,31 @@ export function ChatShell() {
   const chat = useSyncExternalStore(lifecycle.subscribe, lifecycle.getSnapshot, lifecycle.getSnapshot);
   const { conversationId, messages, error, truncated: messagesTruncated, clearSignal } = chat;
   const sending = isSending(chat.phase);
+  const welcome = chat.phase === "idle" && conversationId === null && messages.length === 0;
+  const activity = {
+    preparing: "Preparing conversation…",
+    waiting: "Waiting for BILLY…",
+    streaming: "BILLY is responding…",
+    reconciling: "Checking saved history…",
+  } as Partial<Record<typeof chat.phase, string>>;
+  const shellRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const shell = shellRef.current;
+    const viewport = window.visualViewport;
+    if (!shell || !viewport) return;
+    function resize() {
+      if (!shell || !viewport) return;
+      if (viewport.scale === 1 && viewport.height < window.innerHeight - 1) {
+        shell.style.setProperty("--billy-visible-height", viewport.height + "px");
+      } else {
+        shell.style.removeProperty("--billy-visible-height");
+      }
+    }
+    resize();
+    viewport.addEventListener("resize", resize);
+    return () => viewport.removeEventListener("resize", resize);
+  }, []);
   const authed = chat.session === "authenticated";
   const sessionStatus = chat.session === "required" ? "login-required" :
     chat.session === "disabled" ? "disabled" : undefined;
@@ -571,7 +596,7 @@ export function ChatShell() {
     : selectedModelId === null ? "No selectable model available." : "";
 
   return (
-    <div className="billy-shell flex h-dvh min-w-0 overflow-hidden bg-canvas text-primary-text">
+    <div ref={shellRef} className="billy-shell billy-chat-shell flex min-w-0 overflow-hidden bg-canvas text-primary-text">
       <Sidebar
         mobileOpen={mobileOpen}
         collapsed={sidebar.collapsed}
@@ -664,26 +689,27 @@ export function ChatShell() {
           />
         ) : null}
 
-        <main className="flex min-h-0 flex-1 flex-col">
-          <MessageList
-            messages={messages}
-            status={status}
-            historyLoading={chat.phase === "history-loading"}
-            error={error}
-            notice={
-              messagesTruncated
-                ? "Saved history is limited. Some messages are outside this view."
-                : undefined
-            }
+        <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {welcome ? null : (
+            <MessageList
+              messages={messages}
+              conversationId={conversationId}
+              status={status}
+              activity={activity[chat.phase]}
+              announcement={chat.phase === "completed" ? "Response complete." : undefined}
+              historyLoading={chat.phase === "history-loading"}
+              error={error}
+              notice={messagesTruncated ? "Saved history is limited. Some messages are outside this view." : undefined}
+            />
+          )}
+          <Composer
+            welcome={welcome}
+            disabled={!canSend}
+            disabledReason={sendReason}
+            onSend={handleSend}
+            clearSignal={clearSignal}
           />
         </main>
-
-        <Composer
-          disabled={!canSend}
-          disabledReason={sendReason}
-          onSend={(text) => void handleSend(text)}
-          clearSignal={clearSignal}
-        />
       </div>
 
       <RenameDialog

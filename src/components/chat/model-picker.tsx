@@ -63,7 +63,7 @@ export function ModelPicker({
   if (variant === "compact") {
     const selected = selectable.find((model) => model.id === selectedId);
     return (
-      <div className="relative inline-flex items-center">
+      <div className="relative inline-flex max-w-full items-center">
         <label htmlFor={selectId} className="sr-only">
           Model
         </label>
@@ -73,7 +73,7 @@ export function ModelPicker({
           disabled={status === "loading" || selectable.length === 0}
           onChange={(event) => onSelect(event.target.value)}
           aria-label={selected !== undefined ? `Model: ${selected.displayName}` : "Model"}
-          className="billy-focus max-w-full cursor-pointer appearance-none truncate rounded-lg border border-divider bg-surface py-1.5 pl-3 pr-8 text-sm font-medium text-primary-text transition-colors hover:bg-[var(--billy-hover)] disabled:cursor-not-allowed disabled:opacity-60"
+          className="billy-focus min-w-0 max-w-full cursor-pointer appearance-none truncate rounded-lg border border-divider bg-surface py-1.5 pl-3 pr-8 text-sm font-medium text-primary-text transition-colors hover:bg-[var(--billy-hover)] disabled:cursor-not-allowed disabled:opacity-60"
         >
           {status === "loading" ? (
             <option value="">Loading…</option>
