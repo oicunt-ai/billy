@@ -41,6 +41,9 @@ const MAX_RESPONSE_TEXT_BYTES = 4 * 1024;
 export const MAX_USER_MESSAGE_LENGTH = 8000;
 const MAX_CONVERSATION_ID_LENGTH = 256;
 const MAX_TITLE_LENGTH = MAX_CONVERSATION_TITLE_LENGTH;
+export const CONVERSATION_PAGE_SIZE = 20;
+export const MESSAGE_PAGE_SIZE = 50;
+const MAX_HISTORY_PAGE_SIZE = 100;
 
 export interface PublicConversation {
   readonly id: string;
@@ -429,6 +432,100 @@ export interface ConversationList {
   readonly conversations: readonly PublicConversation[];
   readonly total: number;
   readonly hasMore: boolean;
+  readonly page: { readonly limit: number; readonly nextCursor: string | null };
+}
+
+export interface ConversationPageOptions {
+  readonly limit?: number | undefined;
+  readonly cursor?: string | undefined;
+  readonly signal?: AbortSignal | undefined;
+}
+
+export interface MessagePageOptions {
+  readonly limit?: number | undefined;
+  readonly beforeSequence?: number | undefined;
+  readonly signal?: AbortSignal | undefined;
+}
+
+function paginationError(message: string) {
+  return new GatewayModelsError(400, "INVALID_REQUEST", message);
+}
+
+function singleQueryValue(params: URLSearchParams, name: string): string | undefined {
+  const values = params.getAll(name);
+  if (values.length > 1) throw paginationError(`Query parameter '${name}' must appear once`);
+  return values[0];
+}
+
+function parsePageLimit(value: string | undefined, fallback: number): number {
+  if (value === undefined) return fallback;
+  if (!/^[1-9]\d*$/.test(value)) throw paginationError("Page limit must be a positive integer");
+  const limit = Number(value);
+  if (!Number.isSafeInteger(limit) || limit > MAX_HISTORY_PAGE_SIZE) {
+    throw paginationError(`Page limit must be between 1 and ${MAX_HISTORY_PAGE_SIZE}`);
+  }
+  return limit;
+}
+
+function validateConversationCursor(value: string): string {
+  if (!/^[A-Za-z0-9_-]{1,342}$/.test(value)) throw paginationError("Conversation cursor is invalid");
+  try {
+    const bytes = Buffer.from(value, "base64url");
+    if (bytes.length > 256 || bytes.toString("base64url") !== value) throw new Error();
+    const payload: unknown = JSON.parse(bytes.toString("utf8"));
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new Error();
+    const record = payload as Record<string, unknown>;
+    const stamp = record["updatedAt"];
+    if (
+      Object.keys(record).sort().join(",") !== "id,kind,updatedAt,v" ||
+      record["v"] !== 1 || record["kind"] !== "conversations" ||
+      typeof record["id"] !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(record["id"]) ||
+      typeof stamp !== "string" ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(stamp) ||
+      !Number.isFinite(Date.parse(stamp)) ||
+      new Date(Date.parse(stamp)).toISOString().slice(0, 19) !== stamp.slice(0, 19)
+    ) throw new Error();
+  } catch {
+    throw paginationError("Conversation cursor is invalid");
+  }
+  return value;
+}
+
+export function parseConversationPageQuery(params: URLSearchParams): {
+  readonly limit: number;
+  readonly cursor?: string | undefined;
+} {
+  for (const key of params.keys()) {
+    if (key !== "limit" && key !== "cursor") throw paginationError(`Unsupported query parameter '${key}'`);
+  }
+  const limit = parsePageLimit(singleQueryValue(params, "limit"), CONVERSATION_PAGE_SIZE);
+  const cursor = singleQueryValue(params, "cursor");
+  return { limit, ...(cursor === undefined ? {} : { cursor: validateConversationCursor(cursor) }) };
+}
+
+export function parseMessagePageQuery(params: URLSearchParams): {
+  readonly limit: number;
+  readonly beforeSequence?: number | undefined;
+} {
+  for (const key of params.keys()) {
+    if (key !== "latest" && key !== "limit" && key !== "beforeSequence") {
+      throw paginationError(`Unsupported query parameter '${key}'`);
+    }
+  }
+  const latest = singleQueryValue(params, "latest");
+  const rawLimit = singleQueryValue(params, "limit");
+  const rawBefore = singleQueryValue(params, "beforeSequence");
+  if (latest !== "true") throw paginationError("'latest=true' is required for message history");
+  const limit = parsePageLimit(rawLimit, MESSAGE_PAGE_SIZE);
+  let beforeSequence: number | undefined;
+  if (rawBefore !== undefined) {
+    if (!/^[1-9]\d*$/.test(rawBefore)) throw paginationError("beforeSequence is invalid");
+    beforeSequence = Number(rawBefore);
+    if (!Number.isSafeInteger(beforeSequence) || beforeSequence > 2_147_483_647) {
+      throw paginationError("beforeSequence is invalid");
+    }
+  }
+  return { limit, ...(beforeSequence === undefined ? {} : { beforeSequence }) };
 }
 
 interface GatewayRequest {
@@ -436,6 +533,7 @@ interface GatewayRequest {
   readonly path: string;
   readonly action: string;
   readonly body?: unknown;
+  readonly signal?: AbortSignal | undefined;
 }
 
 async function gatewayRequest(
@@ -456,7 +554,9 @@ async function gatewayRequest(
         Authorization: `Bearer ${token}`,
       },
       ...(hasBody ? { body: JSON.stringify(request.body) } : {}),
-      signal: AbortSignal.timeout(CONVERSATION_TIMEOUT_MS),
+      signal: request.signal
+        ? AbortSignal.any([request.signal, AbortSignal.timeout(CONVERSATION_TIMEOUT_MS)])
+        : AbortSignal.timeout(CONVERSATION_TIMEOUT_MS),
     });
   } catch (error) {
     if (isTimeout(error)) {
@@ -475,15 +575,24 @@ async function gatewayRequest(
 }
 
 /**
- * List the authenticated user's conversations. Server order is preserved;
- * the Gateway forwards no pagination parameters, so `hasMore` is honored
- * as reported and documented as a first-page window.
+ * Fetch one opted-in conversation page in Gateway order.
  */
-export async function listConversations(deps: ChatDeps = {}): Promise<ConversationList> {
+export async function listConversations(
+  deps: ChatDeps = {},
+  options: ConversationPageOptions = {},
+): Promise<ConversationList> {
+  const limit = options.limit ?? CONVERSATION_PAGE_SIZE;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_HISTORY_PAGE_SIZE) {
+    throw paginationError(`Page limit must be between 1 and ${MAX_HISTORY_PAGE_SIZE}`);
+  }
+  const cursor = options.cursor === undefined ? undefined : validateConversationCursor(options.cursor);
+  const query = new URLSearchParams({ limit: String(limit) });
+  if (cursor !== undefined) query.set("cursor", cursor);
   const body = await gatewayRequest(deps, {
     method: "GET",
-    path: GATEWAY_CONVERSATIONS_PATH,
+    path: `${GATEWAY_CONVERSATIONS_PATH}?${query.toString()}`,
     action: "Conversation listing",
+    signal: options.signal,
   });
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     throw new GatewayModelsError(502, "BAD_RESPONSE", "Conversation listing was unreadable");
@@ -493,28 +602,60 @@ export async function listConversations(deps: ChatDeps = {}): Promise<Conversati
     throw new GatewayModelsError(502, "BAD_RESPONSE", "Conversation listing was unreadable");
   }
   const record = data as Record<string, unknown>;
-  if (!Array.isArray(record["conversations"])) {
+  if (!Array.isArray(record["conversations"]) || typeof record["hasMore"] !== "boolean") {
     throw new GatewayModelsError(502, "BAD_RESPONSE", "Conversation listing was unreadable");
+  }
+  const page = record["page"];
+  if (!page || typeof page !== "object" || Array.isArray(page)) {
+    throw new GatewayModelsError(502, "BAD_RESPONSE", "The Gateway did not return conversation pagination metadata.");
+  }
+  const pageRecord = page as Record<string, unknown>;
+  const hasMore = record["hasMore"];
+  const nextCursor = pageRecord["nextCursor"];
+  let checkedCursor: string | null = null;
+  try {
+    if (hasMore && typeof nextCursor === "string") checkedCursor = validateConversationCursor(nextCursor);
+  } catch {
+    // Upstream contract violations are reported as a bad Gateway response.
+  }
+  if (
+    pageRecord["limit"] !== limit || record["conversations"].length > limit ||
+    (hasMore && record["conversations"].length === 0) ||
+    (hasMore
+      ? checkedCursor === null || checkedCursor === cursor
+      : nextCursor !== null)
+  ) {
+    throw new GatewayModelsError(502, "BAD_RESPONSE", "Conversation page metadata was invalid");
+  }
+  const total = record["total"];
+  if (typeof total !== "number" || !Number.isSafeInteger(total) || total < 0) {
+    throw new GatewayModelsError(502, "BAD_RESPONSE", "Conversation total was invalid");
   }
   return {
     conversations: record["conversations"].map((entry) => toPublicConversation(entry)),
-    total: typeof record["total"] === "number" ? record["total"] : 0,
-    hasMore: record["hasMore"] === true,
+    total,
+    hasMore,
+    page: { limit, nextCursor: checkedCursor },
   };
 }
 
 export interface HistoryMessage {
   readonly id: string;
+  readonly conversationId: string;
   readonly turnId: string;
   readonly sequenceNumber: number;
   readonly role: "user" | "assistant";
   readonly content: string;
   readonly createdAt: string;
+  readonly model?: string | undefined;
+  readonly completionId?: string | undefined;
+  readonly finishReason?: "stop" | "length" | "tool_calls" | "content_filter" | "error" | "cancelled" | undefined;
 }
 
 export interface MessageHistory {
   readonly messages: readonly HistoryMessage[];
   readonly hasMore: boolean;
+  readonly page: { readonly limit: number; readonly nextBeforeSequence: number | null };
 }
 
 function toHistoryMessage(entry: unknown): HistoryMessage | null {
@@ -525,46 +666,69 @@ function toHistoryMessage(entry: unknown): HistoryMessage | null {
   if (typeof record["id"] !== "string" || record["id"] === "") {
     return null;
   }
+  if (typeof record["conversationId"] !== "string" || record["conversationId"] === "") return null;
   if (typeof record["turnId"] !== "string" || record["turnId"] === "") {
     return null;
   }
   if (
     typeof record["sequenceNumber"] !== "number" ||
-    !Number.isFinite(record["sequenceNumber"])
+    !Number.isSafeInteger(record["sequenceNumber"]) || record["sequenceNumber"] < 1
   ) {
     return null;
   }
   if (typeof record["createdAt"] !== "string") {
     return null;
   }
+  if (typeof record["role"] !== "string" || !["user", "assistant", "system", "tool"].includes(record["role"])) return null;
   const content = messageContentToText(record["content"]);
-  if (content === "") {
-    return null;
-  }
+  const metadata = record["metadata"] && typeof record["metadata"] === "object" && !Array.isArray(record["metadata"])
+    ? record["metadata"] as Record<string, unknown>
+    : {};
   return {
     id: record["id"],
+    conversationId: record["conversationId"],
     turnId: record["turnId"],
     sequenceNumber: record["sequenceNumber"],
     role: toDisplayRole(record["role"]),
     content,
     createdAt: record["createdAt"],
+    ...(typeof metadata["model"] === "string" && OICUNT_MODEL_ID_PATTERN.test(metadata["model"])
+      ? { model: metadata["model"] }
+      : {}),
+    ...(typeof metadata["completionId"] === "string" && /^[A-Za-z0-9._:-]{1,128}$/.test(metadata["completionId"])
+      ? { completionId: metadata["completionId"] }
+      : {}),
+    ...(["stop", "length", "tool_calls", "content_filter", "error", "cancelled"].includes(String(metadata["finishReason"]))
+      ? { finishReason: metadata["finishReason"] as HistoryMessage["finishReason"] }
+      : {}),
   };
 }
 
 /**
- * Fetch one conversation's messages. Returned in ascending sequence order;
- * the Gateway forwards no pagination parameters, so a true `hasMore`
- * means older messages exist beyond this first-page window.
+ * Fetch the latest or an earlier page, in ascending sequence order.
  */
 export async function listMessages(
   deps: ChatDeps & { readonly conversationId: unknown },
+  options: MessagePageOptions = {},
 ): Promise<MessageHistory> {
   const { conversationId, ...authDeps } = deps;
   const id = validateConversationId(conversationId);
+  const limit = options.limit ?? MESSAGE_PAGE_SIZE;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_HISTORY_PAGE_SIZE) {
+    throw paginationError(`Page limit must be between 1 and ${MAX_HISTORY_PAGE_SIZE}`);
+  }
+  const beforeSequence = options.beforeSequence;
+  if (beforeSequence !== undefined &&
+      (!Number.isSafeInteger(beforeSequence) || beforeSequence < 1 || beforeSequence > 2_147_483_647)) {
+    throw paginationError("beforeSequence is invalid");
+  }
+  const query = new URLSearchParams({ latest: "true", limit: String(limit) });
+  if (beforeSequence !== undefined) query.set("beforeSequence", String(beforeSequence));
   const body = await gatewayRequest(authDeps, {
     method: "GET",
-    path: `${GATEWAY_CONVERSATIONS_PATH}/${encodeURIComponent(id)}/messages`,
+    path: `${GATEWAY_CONVERSATIONS_PATH}/${encodeURIComponent(id)}/messages?${query.toString()}`,
     action: "Message listing",
+    signal: options.signal,
   });
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     throw new GatewayModelsError(502, "BAD_RESPONSE", "Message listing was unreadable");
@@ -574,18 +738,39 @@ export async function listMessages(
     throw new GatewayModelsError(502, "BAD_RESPONSE", "Message listing was unreadable");
   }
   const record = data as Record<string, unknown>;
-  if (!Array.isArray(record["messages"])) {
+  if (!Array.isArray(record["messages"]) || typeof record["hasMore"] !== "boolean") {
     throw new GatewayModelsError(502, "BAD_RESPONSE", "Message listing was unreadable");
   }
   const messages: HistoryMessage[] = [];
+  const ids = new Set<string>();
   for (const entry of record["messages"]) {
     const message = toHistoryMessage(entry);
-    if (message !== null) {
-      messages.push(message);
+    if (message === null || message.conversationId !== id || ids.has(message.id) ||
+      (beforeSequence !== undefined && message.sequenceNumber >= beforeSequence) ||
+      (messages.length > 0 && message.sequenceNumber <= messages[messages.length - 1]!.sequenceNumber)) {
+      throw new GatewayModelsError(502, "BAD_RESPONSE", "Message history page contained invalid records");
     }
+    ids.add(message.id);
+    messages.push(message);
   }
-  messages.sort((a, b) => a.sequenceNumber - b.sequenceNumber);
-  return { messages, hasMore: record["hasMore"] === true };
+  const page = record["page"];
+  if (!page || typeof page !== "object" || Array.isArray(page)) {
+    throw new GatewayModelsError(502, "BAD_RESPONSE", "The Gateway did not return latest-message pagination metadata.");
+  }
+  const pageRecord = page as Record<string, unknown>;
+  const rawNext = pageRecord["nextBeforeSequence"];
+  const hasMore = record["hasMore"] === true;
+  const validNext = rawNext === null ||
+    (typeof rawNext === "number" && Number.isSafeInteger(rawNext) && rawNext > 0 && rawNext <= 2_147_483_647);
+  if (pageRecord["limit"] !== limit || messages.length > limit || !validNext ||
+    (hasMore && messages.length > 0 ? rawNext !== messages[0]!.sequenceNumber : rawNext !== null)) {
+    throw new GatewayModelsError(502, "BAD_RESPONSE", "Message page metadata was invalid");
+  }
+  return {
+    messages,
+    hasMore: hasMore && messages.length > 0,
+    page: { limit, nextBeforeSequence: rawNext as number | null },
+  };
 }
 
 /** Title accepted by the public conversation contract, trimmed. */

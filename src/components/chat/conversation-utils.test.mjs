@@ -13,6 +13,7 @@ import {
   filterConversations,
   groupConversations,
   groupConversationHistory,
+  mergeConversationPages,
 } from "./conversation-utils.ts";
 
 function conversation(id, { title = null, pinned = false } = {}) {
@@ -75,6 +76,15 @@ describe("groupConversations", () => {
     );
     assert.deepEqual(groupConversations([]), { pinned: [], others: [] });
   });
+});
+
+it("merges live conversation pages by ID while keeping first-seen order and newest row data", () => {
+  const first = [conversation("a", { title: "Old A" }), conversation("b")];
+  const next = [conversation("c"), conversation("a", { title: "Updated A", pinned: true })];
+  const merged = mergeConversationPages(first, next);
+  assert.deepEqual(merged.map(({ id }) => id), ["a", "b", "c"]);
+  assert.equal(merged[0].title, "Updated A");
+  assert.equal(merged[0].pinned, true);
 });
 
 describe("conversationTitle", () => {

@@ -11,6 +11,10 @@ interface ConversationListProps {
   readonly conversations: readonly PublicConversation[];
   readonly activeId: string | null;
   readonly hasMore: boolean;
+  readonly pageLoading?: boolean;
+  readonly pageError?: string | undefined;
+  readonly onLoadMore?: (() => void) | undefined;
+  readonly onRefresh?: (() => void) | undefined;
   readonly searching?: boolean;
   readonly errorMessage?: string | undefined;
   readonly onSelect: (id: string) => void;
@@ -33,7 +37,7 @@ function subscribeToLocalDay(notify: () => void) {
 }
 
 export function ConversationList({
-  status, conversations, activeId, hasMore, searching, errorMessage,
+  status, conversations, activeId, hasMore, pageLoading, pageError, onLoadMore, onRefresh, searching, errorMessage,
   onSelect, onRename, onDelete, onTogglePin, pendingId,
 }: ConversationListProps) {
   const localDay = useSyncExternalStore(subscribeToLocalDay, getLocalDay, () => null);
@@ -45,10 +49,11 @@ export function ConversationList({
       error: errorMessage ?? "Could not load conversations.",
     };
     return (
-      <p role={status === "error" ? "alert" : "status"}
+      <div><p role={status === "error" ? "alert" : "status"}
         className={status === "error" ? "px-2 py-4 text-sm text-danger" : "px-2 py-4 text-sm text-secondary-text"}>
         {notes[status]}
       </p>
+      {status === "error" && onRefresh ? <button type="button" className="billy-control mx-2 text-xs" onClick={onRefresh}>Retry conversations</button> : null}</div>
     );
   }
 
@@ -102,7 +107,15 @@ export function ConversationList({
           {searching ? "No loaded titles match." : "No conversations yet."}
         </p>
       ) : null}
-      {hasMore ? <p className="px-2 text-xs text-secondary-text">Showing loaded conversations.</p> : null}
+      {hasMore ? <div className="px-2 pt-1">
+        <p className="pb-1 text-xs text-secondary-text">Search covers loaded titles. More conversations are available.</p>
+        {pageError ? <p role="alert" className="pb-1 text-xs text-danger">{pageError}</p> : null}
+        {onLoadMore ? <button type="button" className="billy-control w-full justify-center text-xs" aria-disabled={pageLoading} onClick={() => { if (!pageLoading) onLoadMore(); }}>
+          {pageLoading ? "Loading…" : pageError ? "Retry loading conversations" : "Load more conversations"}
+        </button> : null}
+      </div> : null}
+      {errorMessage ? <div className="px-2"><p role="alert" className="text-xs text-danger">{errorMessage}</p>
+        {onRefresh ? <button type="button" className="billy-control text-xs" onClick={onRefresh}>Refresh conversations</button> : null}</div> : null}
     </div>
   );
 }

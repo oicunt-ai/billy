@@ -3,17 +3,15 @@ import { requireDevSession } from "@/lib/bff-session";
 import {
   GatewayModelsError,
   listMessages,
+  parseMessagePageQuery,
   validateConversationId,
 } from "@/lib/gateway-chat";
 
 /**
- * Fetch one conversation's messages in sequence order (development
- * session required). Returns renderable ChatMessage entries only; the
- * Gateway forwards no pagination parameters, so `hasMore: true` means
- * some saved messages lie outside this window.
+ * Fetch one bounded page of the authenticated conversation's history.
  */
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
   const denied = await requireDevSession();
@@ -34,9 +32,10 @@ export async function GET(
     throw error;
   }
   try {
-    const { messages, hasMore } = await listMessages({ conversationId });
+    const options = parseMessagePageQuery(new URL(request.url).searchParams);
+    const page = await listMessages({ conversationId }, { ...options, signal: request.signal });
     return NextResponse.json(
-      { messages, hasMore },
+      page,
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {

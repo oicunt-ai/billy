@@ -5,11 +5,12 @@ import { deriveConversationTitle } from "./conversation-title.ts";
 export type Session = "checking" | "authenticated" | "required" | "disabled" | "signing-out" | "logout-unconfirmed";
 type Phase = "idle" | "history-loading" | "history-failed" | "preparing" | "waiting" |
   "streaming" | "completed" | "reconciling" | "interrupted" | "failed";
-type RequestKey = "transcript" | "models" | "conversations" | "mutation" | "logout";
+type RequestKey = "transcript" | "older" | "models" | "conversations" | "mutation" | "logout";
 
 export interface HistoryPage {
   messages: readonly ChatMessage[];
   hasMore: boolean;
+  page?: { limit: number; nextBeforeSequence: number | null };
 }
 
 interface ChatSnapshot {
@@ -20,12 +21,15 @@ interface ChatSnapshot {
   messages: readonly ChatMessage[];
   error: ChatErrorInfo | null;
   truncated: boolean;
+  earlierCursor: number | null;
+  earlierLoading: boolean;
+  earlierError: string | null;
   clearSignal: number;
 }
 
 interface ChatTransport {
   create(signal: AbortSignal, title: string): Promise<string>;
-  history(id: string, signal: AbortSignal): Promise<HistoryPage>;
+  history(id: string, signal: AbortSignal, beforeSequence?: number): Promise<HistoryPage>;
   complete(input: RunCompletionInput): Promise<CompletionOutcome>;
 }
 
@@ -33,7 +37,7 @@ export class SessionRequired extends Error {}
 
 const initial: ChatSnapshot = {
   session: "checking", phase: "idle", conversationId: null, createdTitle: null, messages: [],
-  error: null, truncated: false, clearSignal: 0,
+  error: null, truncated: false, earlierCursor: null, earlierLoading: false, earlierError: null, clearSignal: 0,
 };
 
 export function isSending(phase: Phase) {
@@ -44,8 +48,18 @@ export function canStopGeneration(phase: Phase) {
   return phase === "preparing" || phase === "waiting" || phase === "streaming";
 }
 
-function sameText(left: ChatMessage, right: ChatMessage | undefined) {
-  return right !== undefined && left.role === right.role && left.content === right.content;
+export function mergePersistedMessages(existing: readonly ChatMessage[], incoming: readonly ChatMessage[]) {
+  const byId = new Map(existing.map((message) => [message.id, message]));
+  for (const message of incoming) byId.set(message.id, message);
+  return [...byId.values()].map((message, index) => ({ message, index }))
+    .sort((a, b) => {
+      const left = a.message.sequenceNumber;
+      const right = b.message.sequenceNumber;
+      if (left !== undefined && right !== undefined) return left - right;
+      if (left !== undefined) return -1;
+      if (right !== undefined) return 1;
+      return a.index - b.index;
+    }).map(({ message }) => message);
 }
 
 export class ChatLifecycle {
@@ -146,8 +160,10 @@ export class ChatLifecycle {
 
   reset() {
     this.cancel("transcript");
+    this.cancel("older");
     this.update({
       phase: "idle", conversationId: null, createdTitle: null, messages: [], error: null, truncated: false,
+      earlierCursor: null, earlierLoading: false, earlierError: null,
       clearSignal: this.state.clearSignal + 1,
     });
   }
@@ -155,11 +171,14 @@ export class ChatLifecycle {
   async select(id: string) {
     if (isSending(this.state.phase) || this.state.session !== "authenticated") return;
     const owner = this.begin("transcript");
-    this.update({ phase: "history-loading", conversationId: id, createdTitle: null, messages: [], error: null, truncated: false });
+    this.cancel("older");
+    this.update({ phase: "history-loading", conversationId: id, createdTitle: null, messages: [], error: null, truncated: false,
+      earlierCursor: null, earlierLoading: false, earlierError: null });
     try {
       const history = await this.transport.history(id, owner.signal);
       if (!this.owns("transcript", owner)) return;
-      this.update({ phase: "idle", messages: history.messages, truncated: history.hasMore });
+      this.update({ phase: "idle", messages: history.messages, truncated: history.hasMore,
+        earlierCursor: history.page?.nextBeforeSequence ?? null });
     } catch (error) {
       if (!this.owns("transcript", owner)) return;
       if (error instanceof SessionRequired) this.changeSession("required");
@@ -174,7 +193,41 @@ export class ChatLifecycle {
 
   canSend() {
     return this.state.session === "authenticated" && !this.busy("transcript") &&
-      this.state.phase !== "history-failed";
+      !this.busy("older") && this.state.phase !== "history-failed";
+  }
+
+  canLoadEarlier() {
+    return this.state.session === "authenticated" && this.state.conversationId !== null &&
+      this.state.earlierCursor !== null && !this.busy("older") && !this.busy("transcript") &&
+      !this.busy("mutation");
+  }
+
+  async loadEarlier() {
+    if (!this.canLoadEarlier()) return;
+    const conversationId = this.state.conversationId;
+    const cursor = this.state.earlierCursor;
+    if (conversationId === null || cursor === null) return;
+    const owner = this.begin("older");
+    this.update({ earlierLoading: true, earlierError: null });
+    try {
+      const page = await this.transport.history(conversationId, owner.signal, cursor);
+      if (!this.owns("older", owner) || this.state.conversationId !== conversationId) return;
+      const next = page.page?.nextBeforeSequence ?? null;
+      if (page.hasMore && (next === null || next >= cursor)) {
+        throw new Error("History returned an invalid continuation. Retry loading earlier messages.");
+      }
+      this.update({ messages: mergePersistedMessages(this.state.messages, page.messages),
+        earlierCursor: page.hasMore ? next : null, truncated: page.hasMore, earlierError: null });
+    } catch (error) {
+      if (!this.owns("older", owner)) return;
+      if (error instanceof SessionRequired) this.changeSession("required");
+      else this.update({ earlierError: error instanceof Error ? error.message : "Could not load earlier messages." });
+    } finally {
+      if (this.owns("older", owner)) {
+        this.finish("older", owner);
+        this.update({ earlierLoading: false });
+      }
+    }
   }
 
   stop() {
@@ -187,7 +240,6 @@ export class ChatLifecycle {
     const owner = this.begin("transcript");
     const owns = () => this.owns("transcript", owner);
     const previousMessages = this.state.messages;
-    const baseline = previousMessages.filter((message) => message.persistence === undefined);
     const user: ChatMessage = { id: crypto.randomUUID(), role: "user", content, persistence: "pending" };
     const assistant: ChatMessage = {
       id: crypto.randomUUID(), role: "assistant", content: "", model: modelName,
@@ -215,19 +267,20 @@ export class ChatLifecycle {
         if (!stillOwned()) return;
         const history = await this.transport.history(conversationId, historyOwner.signal);
         if (!stillOwned()) return;
-        const offset = baseline.length;
-        const nextReply = history.messages[offset + 1];
-        // Only de-duplicate a matching newly visible turn in a complete history.
-        const reflected = !this.state.truncated && !history.hasMore &&
-          baseline.every((message, index) => sameText(message, history.messages[index])) &&
-          sameText(user, history.messages[offset]) && nextReply?.role === "assistant" &&
-          nextReply.content.startsWith(reply.content);
+        const recentCursor = history.page?.nextBeforeSequence ?? null;
+        const recentIds = new Set(history.messages.map((message) => message.id));
+        const overlapsLoadedHistory = previousMessages.some((message) =>
+          message.sequenceNumber !== undefined && recentIds.has(message.id));
+        const earlierCursor = overlapsLoadedHistory && history.hasMore
+          ? this.state.earlierCursor
+          : recentCursor;
         this.update({
-          phase, truncated: history.hasMore,
-          messages: reflected ? history.messages : [...history.messages, ...local],
+          phase, truncated: earlierCursor !== null || history.hasMore,
+          earlierCursor,
+          messages: mergePersistedMessages([...previousMessages, ...local], history.messages),
           error: { code: error.code, message: error.message + (history.hasMore
-            ? " Saved history is incomplete, so BILLY could not confirm this turn."
-            : " Saved history was refreshed.") },
+            ? " Recent saved history was refreshed; BILLY cannot confirm whether the interrupted turn was persisted."
+            : " Recent saved history was refreshed; the in-flight server operation could still commit later.") },
         });
       } catch (cause) {
         if (!stillOwned()) return;

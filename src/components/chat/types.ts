@@ -17,6 +17,10 @@ export interface ChatMessage {
    */
   readonly model?: string | undefined;
   readonly timestamp?: string | undefined;
+  readonly conversationId?: string | undefined;
+  readonly turnId?: string | undefined;
+  readonly sequenceNumber?: number | undefined;
+  readonly completionId?: string | undefined;
 }
 
 export type ChatStatus = "idle" | "loading" | "error";

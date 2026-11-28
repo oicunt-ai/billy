@@ -16,7 +16,7 @@ import { ModelPicker, type ModelPickerStatus } from "./model-picker";
 import { ConversationList, type ConversationListStatus } from "./conversation-list";
 import { ConversationMenu } from "./conversation-menu";
 import { DeleteDialog, RenameDialog } from "./conversation-dialogs";
-import { conversationTitle, filterConversations } from "./conversation-utils";
+import { conversationTitle, filterConversations, mergeConversationPages } from "./conversation-utils";
 import { runCompletionStream } from "./chat-client";
 import { canStopGeneration, ChatLifecycle, isSending, SessionRequired } from "./chat-lifecycle";
 import { isModelSelectable, type PublicModel } from "./model-utils";
@@ -63,13 +63,14 @@ function toConversationEntry(entry: unknown): PublicConversation | null {
 function toConversationList(body: unknown): {
   conversations: PublicConversation[];
   hasMore: boolean;
+  nextCursor: string | null;
 } {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
-    return { conversations: [], hasMore: false };
+    throw new Error("Conversation page could not be read.");
   }
   const record = body as Record<string, unknown>;
   if (!Array.isArray(record["conversations"])) {
-    return { conversations: [], hasMore: false };
+    throw new Error("Conversation page could not be read.");
   }
   const conversations: PublicConversation[] = [];
   for (const entry of record["conversations"]) {
@@ -78,9 +79,19 @@ function toConversationList(body: unknown): {
       conversations.push(conversation);
     }
   }
+  const page = record["page"];
+  const pageRecord = page && typeof page === "object" && !Array.isArray(page) ? page as Record<string, unknown> : null;
+  if (!pageRecord || typeof pageRecord["limit"] !== "number" || typeof record["hasMore"] !== "boolean") {
+    throw new Error("Conversation page metadata could not be read.");
+  }
+  const nextCursor = pageRecord["nextCursor"];
+  if (record["hasMore"] ? typeof nextCursor !== "string" || nextCursor.length === 0 : nextCursor !== null) {
+    throw new Error("Conversation continuation was invalid.");
+  }
   return {
     conversations,
-    hasMore: record["hasMore"] === true,
+    hasMore: record["hasMore"],
+    nextCursor: nextCursor as string | null,
   };
 }
 
@@ -123,20 +134,18 @@ function toChatMessages(body: unknown): ChatMessage[] {
       }
       messages.push({
         id: item["id"] as string,
+        conversationId: typeof item["conversationId"] === "string" ? item["conversationId"] : undefined,
+        turnId: typeof item["turnId"] === "string" ? item["turnId"] : undefined,
+        sequenceNumber: typeof item["sequenceNumber"] === "number" ? item["sequenceNumber"] : undefined,
+        completionId: typeof item["completionId"] === "string" ? item["completionId"] : undefined,
         role: item["role"] === "user" ? "user" : "assistant",
         content,
+        model: typeof item["model"] === "string" ? item["model"] : undefined,
         timestamp,
       });
     }
   }
   return messages;
-}
-
-function hasMoreMessages(body: unknown): boolean {
-  if (!body || typeof body !== "object" || Array.isArray(body)) {
-    return false;
-  }
-  return (body as Record<string, unknown>)["hasMore"] === true;
 }
 
 function bffErrorMessage(body: unknown, fallback: string): string {
@@ -243,9 +252,11 @@ async function createConversation(signal: AbortSignal, title: string): Promise<s
   throw new Error("Could not start a conversation.");
 }
 
-async function loadHistory(id: string, signal: AbortSignal) {
+async function loadHistory(id: string, signal: AbortSignal, beforeSequence?: number) {
+  const query = new URLSearchParams({ latest: "true", limit: "50" });
+  if (beforeSequence !== undefined) query.set("beforeSequence", String(beforeSequence));
   const response = await fetch(
-    "/api/conversations/" + encodeURIComponent(id) + "/messages",
+    "/api/conversations/" + encodeURIComponent(id) + "/messages?" + query.toString(),
     { headers: { Accept: "application/json" }, signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) },
   );
   if (response.status === 401) throw new SessionRequired();
@@ -254,7 +265,15 @@ async function loadHistory(id: string, signal: AbortSignal) {
   if (body === null || typeof body !== "object" || !("messages" in body) || !Array.isArray(body.messages)) {
     throw new Error("Saved history could not be read.");
   }
-  return { messages: toChatMessages(body), hasMore: hasMoreMessages(body) };
+  const record = body as Record<string, unknown>;
+  const page = record["page"];
+  const pageRecord = page && typeof page === "object" && !Array.isArray(page) ? page as Record<string, unknown> : null;
+  const next = pageRecord?.["nextBeforeSequence"];
+  if (typeof record["hasMore"] !== "boolean" || typeof pageRecord?.["limit"] !== "number" ||
+    (record["hasMore"] ? typeof next !== "number" || !Number.isSafeInteger(next) || next < 1
+      : next !== null)) throw new Error("Saved history page metadata was invalid.");
+  return { messages: toChatMessages(body), hasMore: record["hasMore"],
+    page: { limit: pageRecord["limit"], nextBeforeSequence: next as number | null } };
 }
 
 const chatTransport = {
@@ -294,7 +313,14 @@ export function ChatShell() {
     useState<ConversationListStatus>("loading");
   const [convListError, setConvListError] = useState<string | undefined>(undefined);
   const [convHasMore, setConvHasMore] = useState(false);
+  const [convPageLoading, setConvPageLoading] = useState(false);
+  const [convPageError, setConvPageError] = useState<string | undefined>();
+  const conversationCursorRef = useRef<string | null>(null);
+  const seenConversationCursors = useRef(new Set<string>());
+  const conversationPageBusyRef = useRef(false);
+  const conversationListGeneration = useRef(0);
   const [searchQuery, setSearchQuery] = useState("");
+  const [selectedConversation, setSelectedConversation] = useState<PublicConversation | null>(null);
   const [pendingConversationId, setPendingConversationId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [renameTarget, setRenameTarget] = useState<PublicConversation | null>(null);
@@ -314,7 +340,14 @@ export function ChatShell() {
     setConvListStatus("loading");
     setConvListError(undefined);
     setConvHasMore(false);
+    conversationCursorRef.current = null;
+    seenConversationCursors.current.clear();
+    conversationListGeneration.current += 1;
+    conversationPageBusyRef.current = false;
+    setConvPageLoading(false);
+    setConvPageError(undefined);
     setSearchQuery("");
+    setSelectedConversation(null);
     setPendingConversationId(null);
     setActionError(null);
     setRenameTarget(null);
@@ -326,7 +359,7 @@ export function ChatShell() {
     setDeleteError(null);
   }));
   const chat = useSyncExternalStore(lifecycle.subscribe, lifecycle.getSnapshot, lifecycle.getSnapshot);
-  const { conversationId, messages, error, truncated: messagesTruncated, clearSignal } = chat;
+  const { conversationId, messages, error, clearSignal } = chat;
   const sending = isSending(chat.phase);
   const welcome = chat.phase === "idle" && conversationId === null && messages.length === 0;
   const activity = {
@@ -375,7 +408,8 @@ export function ChatShell() {
   // Header actions belong to a persisted conversation, so they appear only
   // once the list carries the active conversation.
   const activeConversation =
-    conversations.find((conversation) => conversation.id === conversationId) ?? null;
+    conversations.find((conversation) => conversation.id === conversationId) ??
+    (selectedConversation?.id === conversationId ? selectedConversation : null);
   const activeConversationTitle = activeConversation?.title ?? chat.createdTitle ?? "New chat";
 
   const visibleConversations = filterConversations(conversations, searchQuery);
@@ -411,32 +445,68 @@ export function ChatShell() {
     }
   }, [lifecycle]);
 
-  const loadConversations = useCallback(async (background = false) => {
-    if (!lifecycle.canReadProtected() || lifecycle.busy("mutation")) return;
+  const loadConversations = useCallback(async (background = false, append = false) => {
+    if (!lifecycle.canReadProtected() || lifecycle.busy("mutation") || (append && conversationPageBusyRef.current)) return;
+    const generation = append ? conversationListGeneration.current : ++conversationListGeneration.current;
+    const cursor = append ? conversationCursorRef.current : null;
+    if (append && cursor === null) return;
+    conversationPageBusyRef.current = true;
     const owner = lifecycle.begin("conversations");
-    if (!background) setConvListStatus("loading");
+    if (append) setConvPageLoading(true);
+    else {
+      conversationCursorRef.current = null;
+      seenConversationCursors.current.clear();
+      setConvHasMore(false);
+      setConvPageLoading(false);
+      if (!background) setConvListStatus("loading");
+    }
     setConvListError(undefined);
+    setConvPageError(undefined);
     try {
-      const response = await fetch("/api/conversations", {
+      const query = new URLSearchParams({ limit: "20" });
+      if (cursor) query.set("cursor", cursor);
+      const response = await fetch(`/api/conversations?${query.toString()}`, {
         headers: { Accept: "application/json" },
         signal: AbortSignal.any([owner.signal, AbortSignal.timeout(15_000)]),
       });
       if (!lifecycle.acceptResourceResponse("conversations", owner, response.status)) return;
       const body: unknown = await response.json();
-      if (!lifecycle.owns("conversations", owner)) return;
+      if (!lifecycle.owns("conversations", owner) || generation !== conversationListGeneration.current) return;
       if (!response.ok) throw new Error(bffErrorMessage(body, "Could not load conversations."));
       const list = toConversationList(body);
-      setConversations(list.conversations);
+      if (list.nextCursor !== null && seenConversationCursors.current.has(list.nextCursor)) {
+        throw new Error("Conversation history returned a repeated continuation.");
+      }
+      setConversations((previous) => mergeConversationPages(append ? previous : [], list.conversations));
+      const selected = list.conversations.find((conversation) => conversation.id === lifecycle.getSnapshot().conversationId);
+      if (selected) setSelectedConversation(selected);
+      conversationCursorRef.current = list.nextCursor;
+      if (list.nextCursor !== null) seenConversationCursors.current.add(list.nextCursor);
       setConvHasMore(list.hasMore);
       setConvListStatus("ready");
     } catch (error) {
-      if (!lifecycle.owns("conversations", owner)) return;
+      if (!lifecycle.owns("conversations", owner) || generation !== conversationListGeneration.current) return;
       if (!background) setConvListStatus("error");
-      setConvListError(error instanceof Error ? error.message : "Could not load conversations.");
+      if (append) setConvPageError(error instanceof Error ? error.message : "Could not load more conversations.");
+      else setConvListError(error instanceof Error ? error.message : "Could not load conversations.");
     } finally {
       lifecycle.finish("conversations", owner);
+      if (generation === conversationListGeneration.current) {
+        conversationPageBusyRef.current = false;
+        if (append) setConvPageLoading(false);
+      }
     }
   }, [lifecycle]);
+
+  function invalidateConversationPageChain() {
+    conversationListGeneration.current += 1;
+    conversationCursorRef.current = null;
+    seenConversationCursors.current.clear();
+    conversationPageBusyRef.current = false;
+    setConvHasMore(false);
+    setConvPageLoading(false);
+    setConvPageError(undefined);
+  }
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -448,6 +518,8 @@ export function ChatShell() {
   function handleSelectConversation(id: string) {
     if (isSending(lifecycle.getSnapshot().phase) || lifecycle.getSnapshot().session !== "authenticated") return;
     if (mobileOpen) closeMobileDrawer();
+    setSelectedConversation((previous) => conversations.find((conversation) => conversation.id === id) ??
+      (previous?.id === id ? previous : null));
     void lifecycle.select(id);
   }
 
@@ -458,6 +530,7 @@ export function ChatShell() {
 
   function handleNewChat() {
     lifecycle.reset();
+    setSelectedConversation(null);
     if (mobileOpen) closeMobileDrawer();
   }
 
@@ -532,6 +605,7 @@ export function ChatShell() {
       previous.map((item) => (item.id === conversation.id ? { ...item, pinned } : item)),
     );
     lifecycle.cancel("conversations");
+    invalidateConversationPageChain();
     const owner = lifecycle.begin("mutation");
     try {
       const payload = await requestConversationMutation("PATCH", conversation.id, owner.signal, {
@@ -545,6 +619,7 @@ export function ChatShell() {
         throw new Error("The pin state could not be confirmed.");
       }
       setConversations((previous) => replaceConversation(previous, updated));
+      setSelectedConversation((previous) => previous?.id === updated.id ? updated : previous);
     } catch (error) {
       if (!lifecycle.owns("mutation", owner)) return;
       if (error instanceof SessionRequired) {
@@ -589,6 +664,7 @@ export function ChatShell() {
     setRenameSaving(true);
     setRenameError(null);
     lifecycle.cancel("conversations");
+    invalidateConversationPageChain();
     const owner = lifecycle.begin("mutation");
     try {
       const payload = await requestConversationMutation("PATCH", target.id, owner.signal, { title });
@@ -600,6 +676,7 @@ export function ChatShell() {
         throw new Error("The new title could not be confirmed.");
       }
       setConversations((previous) => replaceConversation(previous, updated));
+      setSelectedConversation((previous) => previous?.id === updated.id ? updated : previous);
       setRenameTarget(null);
     } catch (error) {
       if (!lifecycle.owns("mutation", owner)) return;
@@ -635,6 +712,7 @@ export function ChatShell() {
     setDeletePending(true);
     setDeleteError(null);
     lifecycle.cancel("conversations");
+    invalidateConversationPageChain();
     const owner = lifecycle.begin("mutation");
     try {
       await requestConversationMutation("DELETE", target.id, owner.signal);
@@ -643,6 +721,7 @@ export function ChatShell() {
       setDeleteTarget(null);
       if (lifecycle.getSnapshot().conversationId === target.id) {
         lifecycle.reset();
+        setSelectedConversation(null);
       }
     } catch (error) {
       if (!lifecycle.owns("mutation", owner)) return;
@@ -662,11 +741,12 @@ export function ChatShell() {
     }
   }
 
-  const canSend = authed && !sending && selectedModelId !== null &&
+  const canSend = authed && !sending && !chat.earlierLoading && selectedModelId !== null &&
     chat.phase !== "history-loading" && chat.phase !== "history-failed";
   const sendReason = chat.phase === "reconciling" ? "Checking saved history…"
     : sending ? "BILLY is responding…"
     : chat.phase === "history-loading" ? "Loading conversation…"
+    : chat.earlierLoading ? "Loading earlier messages…"
     : chat.phase === "history-failed" ? "Reopen this conversation or start a new chat."
     : chat.session === "disabled" ? "Chat is unavailable in this environment."
     : chat.session === "checking" ? "Waiting for session verification."
@@ -703,6 +783,10 @@ export function ChatShell() {
               conversations={visibleConversations}
               activeId={conversationId}
               hasMore={convHasMore}
+              pageLoading={convPageLoading}
+              pageError={convPageError}
+              onLoadMore={() => { void loadConversations(false, true); }}
+              onRefresh={() => { void loadConversations(); }}
               errorMessage={convListError}
               pendingId={pendingConversationId}
               onSelect={(id) => void handleSelectConversation(id)}
@@ -795,7 +879,11 @@ export function ChatShell() {
               historyLoading={chat.phase === "history-loading"}
               onRetryHistory={chat.phase === "history-failed" && conversationId !== null ? () => handleSelectConversation(conversationId) : undefined}
               error={error}
-              notice={messagesTruncated ? "Saved history is limited. Some messages are outside this view." : undefined}
+              earlierAvailable={chat.earlierCursor !== null}
+              earlierLoading={chat.earlierLoading}
+              earlierDisabled={sending}
+              earlierError={chat.earlierError}
+              onLoadEarlier={() => { void lifecycle.loadEarlier(); }}
             />
           )}
           <Composer

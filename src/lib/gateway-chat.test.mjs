@@ -18,6 +18,8 @@ import {
   deleteConversation,
   listConversations,
   listMessages,
+  parseConversationPageQuery,
+  parseMessagePageQuery,
   openCompletionStream,
   updateConversation,
   validateCompletionInput,
@@ -277,6 +279,7 @@ function upstreamConversationList() {
       ],
       total: 2,
       hasMore: false,
+      page: { limit: 20, nextCursor: null },
     },
   };
 }
@@ -287,6 +290,15 @@ function upstreamMessages() {
     data: {
       messages: [
         {
+          id: "msg_a",
+          conversationId: "conv_1",
+          turnId: "turn_1",
+          sequenceNumber: 1,
+          role: "user",
+          content: "Hello",
+          createdAt: "2026-01-01T00:00:01.000Z",
+        },
+        {
           id: "msg_b",
           conversationId: "conv_1",
           turnId: "turn_1",
@@ -296,15 +308,6 @@ function upstreamMessages() {
           createdAt: "2026-01-01T00:00:02.000Z",
           tokenEstimate: 3,
           metadata: { model: "hidden-model" },
-        },
-        {
-          id: "msg_a",
-          conversationId: "conv_1",
-          turnId: "turn_1",
-          sequenceNumber: 1,
-          role: "user",
-          content: "Hello",
-          createdAt: "2026-01-01T00:00:01.000Z",
         },
         {
           id: "msg_c",
@@ -329,9 +332,9 @@ function upstreamMessages() {
           content: [{ type: "image", mimeType: "image/png", data: "x" }],
           createdAt: "2026-01-01T00:00:04.000Z",
         },
-        { id: "", conversationId: "conv_1", turnId: "t", sequenceNumber: 5, role: "user", content: "bad", createdAt: "x" },
       ],
       hasMore: true,
+      page: { limit: 50, nextBeforeSequence: 1 },
     },
   };
 }
@@ -496,6 +499,23 @@ describe("validateConversationId", () => {
   });
 });
 
+describe("history pagination query validation", () => {
+  it("normalizes bounded allowlisted queries and rejects duplicates or unsupported keys", () => {
+    const cursor = "eyJ2IjoxLCJraW5kIjoiY29udmVyc2F0aW9ucyIsInVwZGF0ZWRBdCI6IjIwMjYtMTEtMjhUMTI6MDA6MDAuMTIzNDU2WiIsImlkIjoiY29udl8wMSJ9";
+    assert.deepEqual(parseConversationPageQuery(new URLSearchParams("limit=20")), { limit: 20 });
+    assert.equal(parseConversationPageQuery(new URLSearchParams(`limit=20&cursor=${cursor}`)).cursor, cursor);
+    assert.deepEqual(parseMessagePageQuery(new URLSearchParams("latest=true&limit=50&beforeSequence=101")), {
+      limit: 50, beforeSequence: 101,
+    });
+    for (const query of ["limit=2&limit=3", "limit=0", "cursor=x", "tenantId=x", "limit=101"]) {
+      assert.throws(() => parseConversationPageQuery(new URLSearchParams(query)), GatewayModelsError, query);
+    }
+    for (const query of ["limit=50", "latest=false", "latest=true&latest=true", "latest=true&beforeSequence=0", "latest=true&offset=2"]) {
+      assert.throws(() => parseMessagePageQuery(new URLSearchParams(query)), GatewayModelsError, query);
+    }
+  });
+});
+
 describe("listConversations", () => {
   it("forwards a fixed GET and projects safe public fields", async () => {
     const calls = [];
@@ -509,7 +529,7 @@ describe("listConversations", () => {
       gatewayUrl: GATEWAY_URL,
     });
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].url, `${GATEWAY_URL}${GATEWAY_CONVERSATIONS_PATH}`);
+    assert.equal(calls[0].url, `${GATEWAY_URL}${GATEWAY_CONVERSATIONS_PATH}?limit=20`);
     assert.equal(calls[0].init.method, "GET");
     assert.equal(calls[0].init.headers.Authorization, `Bearer ${FIXTURE_TOKEN}`);
     assert.equal(result.conversations.length, 2);
@@ -554,6 +574,20 @@ describe("listConversations", () => {
 });
 
 describe("listMessages", () => {
+  it("forwards exclusive boundaries and rejects legacy, nonprogressing, or out-of-bound pages", async () => {
+    const base = { readTokenFile: async () => FIXTURE_TOKEN, gatewayUrl: GATEWAY_URL, conversationId: "conv_1" };
+    const makePage = () => upstreamMessages().data;
+    for (const data of [
+      { ...makePage(), page: undefined },
+      { ...makePage(), page: { limit: 50, nextBeforeSequence: 2 } },
+      { ...makePage(), messages: [{ ...makePage().messages[0], sequenceNumber: 101 }] },
+    ]) {
+      await assert.rejects(listMessages({ ...base, fetchFn: async (url) => {
+        assert.equal(new URL(url).search, "?latest=true&limit=50&beforeSequence=101");
+        return jsonResponse(200, { data });
+      } }, { beforeSequence: 101 }), { status: 502, code: "BAD_RESPONSE" });
+    }
+  });
   it("encodes the ID into the fixed path and normalizes in sequence order", async () => {
     const calls = [];
     const fetchFn = async (url, init) => {
@@ -567,7 +601,7 @@ describe("listMessages", () => {
       conversationId: "conv_1",
     });
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].url, `${GATEWAY_URL}/api/v1/ai/conversations/conv_1/messages`);
+    assert.equal(calls[0].url, `${GATEWAY_URL}/api/v1/ai/conversations/conv_1/messages?latest=true&limit=50`);
     assert.equal(calls[0].init.headers.Authorization, `Bearer ${FIXTURE_TOKEN}`);
     assert.equal(result.hasMore, true);
     assert.deepEqual(
@@ -576,6 +610,7 @@ describe("listMessages", () => {
         [1, "user", "Hello"],
         [2, "assistant", "World"],
         [3, "assistant", "Structured reply"],
+        [4, "assistant", ""],
       ],
     );
     assert.ok(!JSON.stringify(result).includes("hidden-model"));
@@ -587,12 +622,12 @@ describe("listMessages", () => {
     const calls = [];
     const fetchFn = async (url, init) => {
       calls.push({ url, init });
-      return jsonResponse(200, { success: true, data: { messages: [], hasMore: false } });
+      return jsonResponse(200, { success: true, data: { messages: [], hasMore: false, page: { limit: 50, nextBeforeSequence: null } } });
     };
     const base = { fetchFn, readTokenFile: async () => FIXTURE_TOKEN, gatewayUrl: GATEWAY_URL };
     await listMessages({ ...base, conversationId: "conv a/b" });
     assert.equal(calls.length, 1);
-    assert.ok(calls[0].url.endsWith("/api/v1/ai/conversations/conv%20a%2Fb/messages"));
+    assert.ok(calls[0].url.endsWith("/api/v1/ai/conversations/conv%20a%2Fb/messages?latest=true&limit=50"));
     for (const bad of ["", null, "x".repeat(257)]) {
       await assert.rejects(
         listMessages({ ...base, conversationId: bad }),

@@ -6,6 +6,7 @@ import {
   GatewayModelsError,
   createConversation,
   listConversations,
+  parseConversationPageQuery,
 } from "@/lib/gateway-chat";
 
 /**
@@ -57,15 +58,16 @@ export async function POST(req: NextRequest) {
  * List the authenticated user's conversations (development session
  * required). Returns the public projection only; server order preserved.
  */
-export async function GET() {
+export async function GET(request: NextRequest) {
   const denied = await requireDevSession();
   if (denied) {
     return denied;
   }
   try {
-    const { conversations, total, hasMore } = await listConversations();
+    const options = parseConversationPageQuery(new URL(request.url).searchParams);
+    const page = await listConversations({}, { ...options, signal: request.signal });
     return NextResponse.json(
-      { conversations, total, hasMore },
+      page,
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {

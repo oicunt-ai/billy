@@ -115,12 +115,12 @@ test("Stop preserves partial text across truncated or failed history reconciliat
     assert.equal(state.phase, "interrupted");
     assert.equal(state.messages[1].content, "received");
     assert.equal(state.messages[1].persistence, "interrupted");
-    assert.match(state.error.message, truncated ? /incomplete/ : /could not refresh/);
+    assert.match(state.error.message, truncated ? /cannot confirm/ : /could not refresh/);
     assert.equal(lifecycle.canSend(), true);
   }
 });
 
-test("Stop reconciliation can find a committed response without duplicating its partial text", async () => {
+test("Stop reconciliation retains local partial content when persisted IDs cannot be correlated", async () => {
   const started = deferred(), completion = deferred();
   const { lifecycle } = harness({
     complete: (input) => { started.resolve(input); return completion.promise; },
@@ -134,8 +134,10 @@ test("Stop reconciliation can find a committed response without duplicating its 
   await lifecycle.stop();
   completion.resolve({ ok: false, code: "ABORTED", message: "Cancelled" });
   await pending;
-  assert.deepEqual(lifecycle.getSnapshot().messages.map((item) => item.id), ["persisted-user", "persisted-assistant"]);
-  assert.equal(lifecycle.getSnapshot().messages[1].persistence, undefined);
+  const messages = lifecycle.getSnapshot().messages;
+  assert.equal(messages.length, 4);
+  assert.deepEqual(messages.slice(2).map((item) => item.id), ["persisted-user", "persisted-assistant"]);
+  assert.equal(messages[1].persistence, "interrupted");
 });
 
 test("an SSE finish wins a Stop race before the transport promise settles", async () => {
@@ -339,9 +341,9 @@ test("ambiguous completion refreshes once without replay and retains partial tex
   const snapshot = lifecycle.getSnapshot();
   assert.equal(snapshot.phase, "interrupted");
   assert.equal(snapshot.truncated, true);
-  assert.match(snapshot.error.message, /could not confirm/);
-  assert.deepEqual(snapshot.messages.map((m) => m.persistence), [undefined, "unconfirmed", "interrupted"]);
-  assert.equal(snapshot.messages.at(-1).isStreaming, false);
+  assert.match(snapshot.error.message, /cannot confirm/);
+  assert.deepEqual(snapshot.messages.map((m) => m.persistence), ["unconfirmed", "interrupted", undefined]);
+  assert.equal(snapshot.messages[1].isStreaming, false);
   assert.deepEqual([completions, histories, lists], [1, 1, 1]);
   assert.equal(lifecycle.canSend(), true);
 });
@@ -360,8 +362,8 @@ test("reconciliation renders a matching saved turn once and reports history-read
     });
     await send(lifecycle, "input");
     const state = lifecycle.getSnapshot();
-    assert.equal(state.messages.length, 2);
-    assert.equal(state.messages[1].persistence, saved ? undefined : "interrupted");
+    assert.equal(state.messages.length, saved ? 4 : 2);
+    assert.equal(state.messages[1].persistence, "interrupted");
     assert.match(state.error.message, saved ? /refreshed/ : /could not refresh/);
   }
 });
@@ -378,6 +380,111 @@ test("unmount cleanup aborts owned work and allows fresh setup after Strict Mode
   await old;
   assert.deepEqual(lifecycle.getSnapshot().messages, []);
   assert.ok(lifecycle.owns("models", next));
+});
+
+test("earlier-message pages merge by persisted ID, preserve sequence order, and advance exclusive cursors", async () => {
+  const requested = [];
+  const { lifecycle } = harness({
+    history: async (id, signal, beforeSequence) => {
+      requested.push([id, beforeSequence, signal.aborted]);
+      return beforeSequence === undefined
+        ? { messages: [
+          { id: "m101", role: "user", content: "latest", sequenceNumber: 101 },
+          { id: "m105", role: "assistant", content: "tail", sequenceNumber: 105 },
+        ], hasMore: true, page: { limit: 50, nextBeforeSequence: 101 } }
+        : { messages: [
+          { id: "m1", role: "user", content: "older", sequenceNumber: 1 },
+          { id: "m101", role: "user", content: "latest corrected", sequenceNumber: 101 },
+        ], hasMore: false, page: { limit: 50, nextBeforeSequence: null } };
+    },
+  });
+  await lifecycle.select("conversation");
+  assert.equal(lifecycle.canLoadEarlier(), true);
+  await lifecycle.loadEarlier();
+  assert.deepEqual(requested.map((item) => item[1]), [undefined, 101]);
+  assert.deepEqual(lifecycle.getSnapshot().messages.map((message) => [message.id, message.sequenceNumber]), [
+    ["m1", 1], ["m101", 101], ["m105", 105],
+  ]);
+  assert.equal(lifecycle.getSnapshot().messages[1].content, "latest corrected");
+  assert.equal(lifecycle.getSnapshot().earlierCursor, null);
+  assert.equal(lifecycle.canLoadEarlier(), false);
+});
+
+test("stale earlier pages are ignored after conversation switching and New Chat", async () => {
+  const older = deferred();
+  let pageCalls = 0;
+  const { lifecycle } = harness({
+    history: async (id, signal, beforeSequence) => {
+      if (beforeSequence !== undefined) { pageCalls++; return older.promise; }
+      return { messages: [{ id: id + "-last", role: "user", content: id, sequenceNumber: 50 }],
+        hasMore: true, page: { limit: 50, nextBeforeSequence: 50 } };
+    },
+  });
+  await lifecycle.select("A");
+  const pending = lifecycle.loadEarlier();
+  lifecycle.reset();
+  older.resolve({ messages: [{ id: "stale", role: "user", content: "stale", sequenceNumber: 1 }],
+    hasMore: false, page: { limit: 50, nextBeforeSequence: null } });
+  await pending;
+  assert.equal(pageCalls, 1);
+  assert.equal(lifecycle.getSnapshot().conversationId, null);
+  assert.deepEqual(lifecycle.getSnapshot().messages, []);
+});
+
+test("sign-out invalidates an outstanding earlier page and clears its pagination state", async () => {
+  const older = deferred();
+  let signal;
+  const { lifecycle } = harness({
+    history: async (id, requestSignal, beforeSequence) => {
+      if (beforeSequence !== undefined) { signal = requestSignal; return older.promise; }
+      return { messages: [{ id: "latest", role: "user", content: "latest", sequenceNumber: 10 }],
+        hasMore: true, page: { limit: 50, nextBeforeSequence: 10 } };
+    },
+  });
+  await lifecycle.select("conversation");
+  const pending = lifecycle.loadEarlier();
+  lifecycle.changeSession("required");
+  assert.equal(signal.aborted, true);
+  older.resolve({ messages: [{ id: "private", role: "user", content: "private", sequenceNumber: 1 }],
+    hasMore: false, page: { limit: 50, nextBeforeSequence: null } });
+  await pending;
+  assert.deepEqual(lifecycle.getSnapshot().messages, []);
+  assert.equal(lifecycle.getSnapshot().earlierCursor, null);
+});
+
+test("earlier-page retry keeps the last good cursor and reconciliation keeps loaded history", async () => {
+  const row = (sequenceNumber) => ({ id: "m" + sequenceNumber, sequenceNumber, role: "user", content: "saved" });
+  const makePage = (messages, nextBeforeSequence) => ({
+    messages, hasMore: nextBeforeSequence !== null, page: { limit: 50, nextBeforeSequence },
+  });
+  let latest = 0, earlier = 0, completions = 0;
+  const { lifecycle } = harness({
+    history: async (_, __, cursor) => {
+      if (cursor === undefined) return ++latest === 1
+        ? makePage([row(70), row(80)], 70)
+        : makePage([row(80), row(90)], 80);
+      assert.equal(cursor, 70);
+      if (++earlier === 1) return makePage([row(60)], 70);
+      return makePage([row(40), row(60)], 40);
+    },
+    complete: async ({ onToken }) => {
+      completions++;
+      onToken("partial");
+      return { ok: false, code: "STREAM_INTERRUPTED", message: "Disconnected." };
+    },
+  });
+  await lifecycle.select("conversation");
+  await lifecycle.loadEarlier();
+  assert.match(lifecycle.getSnapshot().earlierError, /invalid continuation/);
+  assert.equal(lifecycle.getSnapshot().earlierCursor, 70);
+  await lifecycle.loadEarlier();
+  await send(lifecycle, "saved");
+  const state = lifecycle.getSnapshot();
+  assert.equal(state.earlierCursor, 40);
+  assert.deepEqual(state.messages.filter((message) => message.sequenceNumber).map((message) => message.sequenceNumber),
+    [40, 60, 70, 80, 90]);
+  assert.deepEqual(state.messages.slice(-2).map((message) => message.persistence), ["unconfirmed", "interrupted"]);
+  assert.equal(completions, 1);
 });
 
 test("IME composition and Shift+Enter do not submit", () => {

@@ -24,6 +24,22 @@ export function filterConversations(
   );
 }
 
+/** Merge live keyset pages without duplicating IDs; incoming rows are authoritative. */
+export function mergeConversationPages(
+  existing: readonly PublicConversation[], incoming: readonly PublicConversation[],
+): PublicConversation[] {
+  const ordered = existing.map((conversation) => conversation.id);
+  const byId = new Map(existing.map((conversation) => [conversation.id, conversation]));
+  for (const conversation of incoming) {
+    if (!byId.has(conversation.id)) ordered.push(conversation.id);
+    byId.set(conversation.id, conversation);
+  }
+  return ordered.flatMap((id) => {
+    const conversation = byId.get(id);
+    return conversation ? [conversation] : [];
+  });
+}
+
 /**
  * Split history into the pinned section and everything else. Server order
  * (most recently updated first) is preserved inside each group, so
