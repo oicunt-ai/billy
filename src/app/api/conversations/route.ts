@@ -1,3 +1,4 @@
+import { invalidRequestBody, readJsonObject } from "@/lib/request-body";
 import { NextResponse, type NextRequest } from "next/server";
 import { requireDevSession } from "@/lib/bff-session";
 import { authorizeMutation } from "@/lib/dev-auth";
@@ -25,20 +26,13 @@ export async function POST(req: NextRequest) {
       { status: auth.status },
     );
   }
-  let body: unknown = {};
+  let body: Record<string, unknown>;
   try {
-    const text = await req.text();
-    body = text === "" ? {} : JSON.parse(text);
-  } catch {
-    return NextResponse.json(
-      { error: { code: "INVALID_REQUEST", message: "Conversation request is invalid" } },
-      { status: 400 },
-    );
+    body = await readJsonObject(req, 4096, true);
+  } catch (error) {
+    return invalidRequestBody(error);
   }
-  const title =
-    typeof body === "object" && body !== null && !Array.isArray(body)
-      ? (body as Record<string, unknown>)["title"]
-      : undefined;
+  const title = body["title"];
   try {
     const conversation = await createConversation({ title });
     return NextResponse.json(

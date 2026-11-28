@@ -1,3 +1,4 @@
+import { invalidRequestBody, readJsonObject } from "@/lib/request-body";
 import { NextResponse, type NextRequest } from "next/server";
 import { authorizeMutation } from "@/lib/dev-auth";
 import {
@@ -25,14 +26,11 @@ export async function POST(req: NextRequest) {
       { status: auth.status },
     );
   }
-  let body: unknown;
+  let body: Record<string, unknown>;
   try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json(
-      { error: { code: "INVALID_REQUEST", message: "Completion request is invalid" } },
-      { status: 400 },
-    );
+    body = await readJsonObject(req, 65536, false);
+  } catch (error) {
+    return invalidRequestBody(error);
   }
   let input;
   try {
@@ -55,7 +53,7 @@ export async function POST(req: NextRequest) {
       status: 200,
       headers: {
         "Content-Type": "text/event-stream; charset=utf-8",
-        "Cache-Control": "no-cache, no-transform",
+        "Cache-Control": "private, no-store, no-transform",
         "X-Accel-Buffering": "no",
       },
     });

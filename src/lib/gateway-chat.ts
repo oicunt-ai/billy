@@ -120,6 +120,14 @@ async function readSafeErrorText(response: Response): Promise<string> {
   }
 }
 
+// Keep only public contract codes. A malformed upstream response can put
+// arbitrary internal text in the code field as well as the message field.
+const PUBLIC_GATEWAY_ERROR_CODES = new Set([
+  "VALIDATION_ERROR", "AUTHENTICATION_ERROR", "FORBIDDEN", "RATE_LIMITED",
+  "CONCURRENCY_LIMITED", "MODEL_UNAVAILABLE", "PROVIDER_UNAVAILABLE",
+  "TIMEOUT", "CANCELLED", "PERSISTENCE_FAILURE", "INTERNAL_ERROR",
+]);
+
 /** Extract a public error code from a Gateway JSON error envelope, if any. */
 function gatewayErrorCode(text: string): string | null {
   try {
@@ -128,7 +136,7 @@ function gatewayErrorCode(text: string): string | null {
       const error = (body as Record<string, unknown>)["error"];
       if (error !== null && typeof error === "object" && !Array.isArray(error)) {
         const code = (error as Record<string, unknown>)["code"];
-        if (typeof code === "string" && code !== "") {
+        if (typeof code === "string" && PUBLIC_GATEWAY_ERROR_CODES.has(code)) {
           return code;
         }
       }

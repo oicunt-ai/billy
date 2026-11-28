@@ -1,0 +1,40 @@
+name: BILLY CI
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: billy-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci --no-audit
+      - run: npm test
+      - run: npm run lint
+      # next/font fetches Geist from fonts.googleapis.com and fonts.gstatic.com.
+      # Build first so route types are generated before standalone type-checking.
+      - run: npm run build
+      - run: npm run typecheck
+      - if: ${{ !cancelled() }}
+        name: Audit production dependencies (moderate and higher)
+        run: npm audit --omit=dev --audit-level=moderate --fetch-retries=1
+      - if: ${{ !cancelled() }}
+        name: Audit all dependencies (high and critical)
+        run: npm audit --audit-level=high --fetch-retries=1

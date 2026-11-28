@@ -3,9 +3,9 @@
 import { Check, Copy } from "lucide-react";
 import { memo, useState } from "react";
 import Markdown, { type Components } from "react-markdown";
-import remarkGfm from "remark-gfm";
 import { codeTextOf, copyText, languageOf, markdownImageLink, originalCode } from "./message-markdown-utils";
 import { highlightCode } from "./code-highlighting";
+import { MAX_MARKDOWN_LENGTH, safeMarkdownOptions } from "./markdown-limits";
 
 function CopyButton({ text, label, iconOnly = false }: { text: string; label: string; iconOnly?: boolean }) {
   const [result, setResult] = useState<"copied" | "failed" | null>(null);
@@ -64,9 +64,12 @@ const markdownComponents: Components = {
 };
 
 export const MessageMarkdown = memo(function MessageMarkdown({ text }: { text: string }) {
+  if (text.length > MAX_MARKDOWN_LENGTH) {
+    return <div className="markdown-body whitespace-pre-wrap">{text}</div>;
+  }
   return (
     <div className="markdown-body">
-      <Markdown skipHtml remarkPlugins={[remarkGfm]} components={markdownComponents}>{text}</Markdown>
+      <Markdown {...safeMarkdownOptions} components={markdownComponents}>{text}</Markdown>
     </div>
   );
 });

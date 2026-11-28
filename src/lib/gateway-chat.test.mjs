@@ -38,6 +38,20 @@ function jsonResponse(status, body) {
   };
 }
 
+it("drops unknown upstream error codes and messages", async () => {
+  await assert.rejects(
+    createConversation({
+      gatewayUrl: GATEWAY_URL,
+      readTokenFile: async () => FIXTURE_TOKEN,
+      fetchFn: async () => jsonResponse(409, {
+        error: { code: "NONPUBLIC_FIXTURE", message: "internal fixture detail" },
+      }),
+    }),
+    (error) => error instanceof GatewayModelsError && error.status === 409 &&
+      error.code === "VALIDATION_ERROR" && !error.message.includes("fixture"),
+  );
+});
+
 function upstreamConversation() {
   return {
     success: true,

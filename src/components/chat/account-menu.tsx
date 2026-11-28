@@ -11,6 +11,10 @@ export function AccountMenu({ session, rail, onOpen }: {
   onOpen: (section: SettingsSection, signOut?: boolean) => void;
 }) {
   const authenticated = session === "authenticated";
+  const accountName = authenticated ? "Local Developer" : "Account";
+  const accountStatus = authenticated ? "Development account" : session === "signing-out" ? "Signing out…" :
+    session === "logout-unconfirmed" ? "Sign-out unconfirmed" :
+      session === "checking" ? "Checking session…" : "Signed out";
   const items = [
     { key: "general", label: "Settings", icon: <Settings2 {...icon} />, onSelect: () => onOpen("general") },
     { key: "shortcuts", label: "Keyboard shortcuts", icon: <Keyboard {...icon} />, onSelect: () => onOpen("shortcuts") },
@@ -19,6 +23,7 @@ export function AccountMenu({ session, rail, onOpen }: {
   return (
     <ConversationMenu
       label="Account menu"
+      labelFromContent={!rail}
       align="start"
       triggerClassName={rail
         ? "billy-nav-button inline-flex size-11 items-center justify-center text-secondary-text"
@@ -31,12 +36,8 @@ export function AccountMenu({ session, rail, onOpen }: {
           {!rail ? (
             <>
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm font-medium">{authenticated ? "Local Developer" : "Account"}</span>
-                <span className="block truncate text-xs text-secondary-text">
-                  {authenticated ? "Development account" : session === "signing-out" ? "Signing out…" :
-                    session === "logout-unconfirmed" ? "Sign-out unconfirmed" :
-                      session === "checking" ? "Checking session…" : "Signed out"}
-                </span>
+                <span className="block truncate text-sm font-medium">{accountName}</span>
+                <span className="block truncate text-xs text-secondary-text">{accountStatus}</span>
               </span>
               <ChevronUp {...icon} className="shrink-0 text-secondary-text" />
             </>

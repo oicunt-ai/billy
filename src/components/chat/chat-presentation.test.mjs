@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import Markdown from "react-markdown";
+import { safeMarkdownOptions } from "./markdown-limits.ts";
 import { suggestedDraft, promptSuggestions, validDraft, MAX_MESSAGE_LENGTH, isNearBottom, shouldFollowScroll } from "./chat-presentation.ts";
 import { highlightCode } from "./code-highlighting.ts";
 import { markdownImageLink, copyText, originalCode } from "./message-markdown-utils.ts";
@@ -66,4 +70,21 @@ test("copy uses original code including meaningful whitespace and reports failur
   assert.equal(written, code);
   assert.equal(await copyText(code, undefined), "failed");
   assert.equal(await copyText(code, { async writeText() { throw new Error("denied"); } }), "failed");
+});
+
+test("Markdown strips raw HTML and unsafe URLs using the rendering policy", () => {
+  const fixture = '<script>hidden</script>\n\n<a onclick="alert(1)">raw</a>\n\n' +
+    '[script](javascript:alert%281%29) [data](data:text/html,hello) [safe](https://example.test/)';
+  const html = renderToStaticMarkup(createElement(Markdown, safeMarkdownOptions, fixture));
+  assert.doesNotMatch(html, /<script|onclick|javascript:|data:text|hidden/);
+  assert.match(html, /href="https:\/\/example.test\//);
+});
+
+test("deep Markdown falls back to text and unfinished code comments stay lossless", () => {
+  const fixture = "> ".repeat(80) + "nested marker";
+  const html = renderToStaticMarkup(createElement(Markdown, safeMarkdownOptions, fixture));
+  assert.doesNotMatch(html, /<blockquote>/);
+  assert.match(html, /nested marker/);
+  const comments = "/* ".repeat(6500);
+  assert.deepEqual(highlightCode("ts", comments), [{ kind: "comment", text: comments }]);
 });

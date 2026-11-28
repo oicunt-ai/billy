@@ -1,3 +1,4 @@
+import { invalidRequestBody, readJsonObject } from "@/lib/request-body";
 import { NextResponse, type NextRequest } from "next/server";
 import { authorizeMutation } from "@/lib/dev-auth";
 import {
@@ -46,20 +47,13 @@ export async function PATCH(req: NextRequest, { params }: RouteContext) {
     return denied;
   }
   const { id } = await params;
-  let body: unknown = {};
+  let body: Record<string, unknown>;
   try {
-    const text = await req.text();
-    body = text === "" ? {} : JSON.parse(text);
-  } catch {
-    return NextResponse.json(
-      { error: { code: "INVALID_REQUEST", message: "Conversation update is invalid" } },
-      { status: 400 },
-    );
+    body = await readJsonObject(req, 4096, false);
+  } catch (error) {
+    return invalidRequestBody(error);
   }
-  const record =
-    body !== null && typeof body === "object" && !Array.isArray(body)
-      ? (body as Record<string, unknown>)
-      : {};
+  const record = body;
   try {
     const conversation = await updateConversation({
       conversationId: id,

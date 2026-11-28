@@ -1,3 +1,4 @@
+import { invalidRequestBody, readJsonObject } from "@/lib/request-body";
 import { NextResponse, type NextRequest } from "next/server";
 import {
   SESSION_COOKIE_NAME,
@@ -31,28 +32,20 @@ export async function POST(req: NextRequest) {
       { status: 403 },
     );
   }
-  const forwardedFor = req.headers.get("x-forwarded-for") ?? "";
-  const firstHop = forwardedFor.split(",")[0]?.trim();
-  const client = firstHop === "" || firstHop === undefined ? "loopback" : firstHop;
-  if (!checkLoginRateLimit(`login:${client}`)) {
+  // One shared loopback development account; forwarding headers are untrusted.
+  if (!checkLoginRateLimit("local-developer")) {
     return NextResponse.json(
       { error: { code: "RATE_LIMITED", message: "Too many attempts, try again later" } },
       { status: 429 },
     );
   }
-  let body: unknown;
+  let body: Record<string, unknown>;
   try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json(
-      { error: { code: "INVALID_REQUEST", message: "Invalid request" } },
-      { status: 400 },
-    );
+    body = await readJsonObject(req, 8192, false);
+  } catch (error) {
+    return invalidRequestBody(error);
   }
-  const secret =
-    typeof body === "object" && body !== null
-      ? (body as Record<string, unknown>)["secret"]
-      : undefined;
+  const secret = body["secret"];
   if (!verifyAccessSecret(secret)) {
     return NextResponse.json(
       { error: { code: "INVALID_SECRET", message: "Incorrect access secret" } },

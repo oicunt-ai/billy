@@ -10,7 +10,7 @@ import {
  * Fetch one conversation's messages in sequence order (development
  * session required). Returns renderable ChatMessage entries only; the
  * Gateway forwards no pagination parameters, so `hasMore: true` means
- * older messages exist beyond this window.
+ * some saved messages lie outside this window.
  */
 export async function GET(
   _request: NextRequest,

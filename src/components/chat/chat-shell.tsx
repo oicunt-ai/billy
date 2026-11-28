@@ -676,6 +676,9 @@ export function ChatShell() {
 
   return (
     <div ref={shellRef} className="billy-shell billy-chat-shell flex min-w-0 overflow-hidden bg-canvas text-primary-text">
+      <a href="#billy-chat" className="sr-only focus:not-sr-only focus:absolute focus:start-3 focus:top-3 focus:z-50 focus:rounded-lg focus:bg-surface focus:px-3 focus:py-2 billy-focus">
+        Skip to chat
+      </a>
       <Sidebar
         mobileOpen={mobileOpen}
         collapsed={sidebar.collapsed}
@@ -781,7 +784,7 @@ export function ChatShell() {
           </div>
         ) : null}
 
-        <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <main id="billy-chat" tabIndex={-1} className="billy-focus flex min-h-0 min-w-0 flex-1 flex-col">
           {welcome ? null : (
             <MessageList
               messages={messages}

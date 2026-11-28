@@ -26,12 +26,12 @@ export function highlightCode(language: string, source: string): CodeToken[] {
   const canonical = aliases.get(language.toLowerCase());
   if (canonical === undefined || source.length > 20_000) return [{ text: source }];
   const hashComments = canonical === "python" || canonical === "bash" || canonical === "powershell";
-  const comments = canonical === "html" ? String.raw`<!--[\s\S]*?-->`
+  const comments = canonical === "html" ? String.raw`<!--[\s\S]*?(?:-->|$)`
     : hashComments ? String.raw`#[^\r\n]*`
-    : canonical === "sql" ? String.raw`--[^\r\n]*|/\*[\s\S]*?\*/`
+    : canonical === "sql" ? String.raw`--[^\r\n]*|/\*[\s\S]*?(?:\*/|$)`
     : canonical === "json" ? "(?!)"
-    : canonical === "css" ? String.raw`/\*[\s\S]*?\*/`
-    : String.raw`//[^\r\n]*|/\*[\s\S]*?\*/`;
+    : canonical === "css" ? String.raw`/\*[\s\S]*?(?:\*/|$)`
+    : String.raw`//[^\r\n]*|/\*[\s\S]*?(?:\*/|$)`;
   const strings = String.raw`"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'`;
   const tags = canonical === "html" ? String.raw`</?[A-Za-z][\w:-]*` : "(?!)";
   const pattern = new RegExp(

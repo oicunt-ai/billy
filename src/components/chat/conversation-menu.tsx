@@ -18,6 +18,7 @@ interface ConversationMenuProps {
   readonly disabled?: boolean | undefined;
   /** Trigger styling, so rows and the header each keep their own rhythm. */
   readonly triggerClassName?: string | undefined;
+  readonly labelFromContent?: boolean;
   readonly triggerContent?: ReactNode;
   readonly align?: "start" | "end";
 }
@@ -39,6 +40,7 @@ export function ConversationMenu({
   items,
   disabled,
   triggerClassName,
+  labelFromContent = false,
   triggerContent,
   align = "end",
 }: ConversationMenuProps) {
@@ -169,7 +171,7 @@ export function ConversationMenu({
         disabled={disabled}
         onClick={() => (open ? close(true) : setOpen(true))}
         title={label}
-        aria-label={label}
+        aria-label={labelFromContent ? undefined : label}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}

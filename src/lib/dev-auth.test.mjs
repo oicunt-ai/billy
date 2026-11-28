@@ -7,7 +7,9 @@
  * the access secret under test is a throwaway fixture value.
  */
 
-import { describe, it, beforeEach } from "node:test";
+import { readJsonObject, invalidRequestBody } from "./request-body.ts";
+import nextConfig from "../../next.config.ts";
+import { describe, it, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import {
   SESSION_COOKIE_NAME,
@@ -296,4 +298,44 @@ describe("authorizeMutation", () => {
     assert.deepEqual(Object.keys(result).sort(), ["code", "message", "ok", "status"]);
     assert.ok(!JSON.stringify(result).includes(FIXTURE_SECRET));
   });
+});
+
+test("request JSON keeps supported escaped prompts and rejects non-objects and non-JSON", async () => {
+  const request = (body, contentType = "application/json") =>
+    new Request("http://localhost/api", { method: "POST", headers: { "Content-Type": contentType }, body });
+  const message = "\u0000".repeat(8_000);
+  assert.equal((await readJsonObject(request(JSON.stringify({ message })), 65_536)).message, message);
+  assert.deepEqual(await readJsonObject(new Request("http://localhost/api", { method: "POST" }), 1024, true), {});
+  await assert.rejects(readJsonObject(request("{}","text/plain"), 1024), { status: 415 });
+  for (const text of ["[]", "null", "{invalid", '"string"']) {
+    await assert.rejects(readJsonObject(request(text), 1024), { status: 400 });
+  }
+});
+
+test("body byte limits stop streaming reads and sanitize parser and user-controlled values", async () => {
+  let cancelled = false;
+  const stream = new ReadableStream({
+    start(controller) { controller.enqueue(new TextEncoder().encode("é".repeat(8))); },
+    cancel() { cancelled = true; },
+  });
+  const request = new Request("http://localhost/api", {
+    method: "POST", body: stream, duplex: "half", headers: { "Content-Type": "application/json" },
+  });
+  await assert.rejects(readJsonObject(request, 8), { status: 413 });
+  assert.equal(cancelled, true);
+  assert.equal(stream.locked, false);
+  assert.deepEqual(await invalidRequestBody(new Error("private detail")).json(), {
+    error: { code: "INVALID_REQUEST", message: "Invalid request body." },
+  });
+});
+
+test("security and sensitive-cache policies cover every API response", async () => {
+  const rules = await nextConfig.headers();
+  const global = Object.fromEntries(rules.find((entry) => entry.source === "/:path*").headers.map(({key,value}) => [key,value]));
+  const api = rules.find((entry) => entry.source === "/api/:path*");
+  assert.equal(global["X-Frame-Options"], "DENY");
+  assert.equal(global["X-Content-Type-Options"], "nosniff");
+  assert.equal(global["Referrer-Policy"], "no-referrer");
+  assert.match(global["Content-Security-Policy"], /frame-ancestors 'none'/);
+  assert.deepEqual(api.headers, [{ key: "Cache-Control", value: "private, no-store, no-transform" }]);
 });
