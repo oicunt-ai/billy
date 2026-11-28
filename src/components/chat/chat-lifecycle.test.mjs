@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { deriveConversationTitle } from "./conversation-title.ts";
+import { matchChatShortcut, shortcutKeys } from "./chat-shortcuts.ts";
+import { appearanceKey, persistAppearance } from "../../lib/appearance.ts";
 import { ChatLifecycle, isSending, SessionRequired } from "./chat-lifecycle.ts";
 import { isComposerSendKey, runCompletionStream, SseParser } from "./chat-client.ts";
 
@@ -430,4 +432,118 @@ test("SSE parses CRLF even when a chunk splits a carriage return from its line f
   assert.deepEqual(parser.push("event: token\r"), []);
   assert.deepEqual(parser.push('\ndata: {"delta":"ok"}\r\n\r'), []);
   assert.deepEqual(parser.push("\n"), [{ event: "token", delta: "ok" }]);
+});
+
+test("sign-out aborts active generation and all protected owners before revoking", async () => {
+  const started = deferred(), stream = deferred(), logout = deferred();
+  let calls = 0;
+  const { lifecycle, clears } = harness({
+    complete(input) { started.resolve(input); return stream.promise; },
+  });
+  const sending = send(lifecycle, "private draft");
+  const input = await started.promise;
+  input.onToken("private reply");
+  const catalog = lifecycle.begin("models");
+  const list = lifecycle.begin("conversations");
+  const mutation = lifecycle.begin("mutation");
+  const before = lifecycle.getSnapshot().clearSignal;
+  const revocation = lifecycle.signOut(() => { calls++; return logout.promise; });
+  await lifecycle.signOut(() => { calls++; return logout.promise; });
+  assert.equal(calls, 1);
+  assert.equal(clears(), 1);
+  assert.equal(lifecycle.getSnapshot().session, "signing-out");
+  assert.equal(lifecycle.getSnapshot().clearSignal, before + 1);
+  assert.equal(lifecycle.getSnapshot().conversationId, null);
+  assert.deepEqual(lifecycle.getSnapshot().messages, []);
+  assert.ok([input, catalog, list, mutation].every(({ signal }) => signal.aborted));
+  assert.equal(lifecycle.canReadProtected(), false);
+  assert.equal(lifecycle.acceptResourceResponse("models", catalog, 200), false);
+  assert.equal(lifecycle.acceptResourceResponse("conversations", list, 200), false);
+  input.onToken("late token");
+  input.onFinish();
+  stream.resolve({ ok: true });
+  await sending;
+  logout.resolve();
+  await revocation;
+  assert.equal(lifecycle.getSnapshot().session, "required");
+  assert.deepEqual(lifecycle.getSnapshot().messages, []);
+});
+
+test("sign-out aborts history reads during selection or reconciliation", async () => {
+  for (const reconciling of [false, true]) {
+    const history = deferred(), started = deferred();
+    const { lifecycle } = harness({
+      history: (_, signal) => { started.resolve(signal); return history.promise; },
+      complete: async () => ({ ok: false, code: "STREAM_FAILED", message: "Interrupted." }),
+    });
+    const work = reconciling ? send(lifecycle, "private") : lifecycle.select("existing");
+    const signal = await started.promise;
+    assert.equal(lifecycle.getSnapshot().phase, reconciling ? "reconciling" : "history-loading");
+    await lifecycle.signOut(async () => {});
+    assert.equal(signal.aborted, true);
+    history.resolve(page("private old history"));
+    await work;
+    assert.equal(lifecycle.getSnapshot().session, "required");
+    assert.deepEqual(lifecycle.getSnapshot().messages, []);
+    assert.equal(lifecycle.getSnapshot().error, null);
+  }
+});
+
+test("an ambiguous sign-out keeps protected access locked until revocation is confirmed", async () => {
+  let posts = 0;
+  const appearance = new Map();
+  persistAppearance("dark", () => ({ setItem: appearance.set.bind(appearance) }));
+  const { lifecycle } = harness({
+    complete: async () => { posts++; return { ok: true }; },
+  });
+  await send(lifecycle, "first");
+  await lifecycle.signOut(async () => { throw new Error("network dropped"); });
+  assert.equal(lifecycle.getSnapshot().session, "logout-unconfirmed");
+  assert.equal(lifecycle.canReadProtected(), false);
+  assert.equal(lifecycle.canSend(), false);
+  await send(lifecycle, "unsafe");
+  await lifecycle.select("old");
+  assert.equal(lifecycle.getSnapshot().conversationId, null);
+  assert.equal(appearance.get(appearanceKey), "dark");
+
+  await lifecycle.signOut(async () => {});
+  lifecycle.changeSession("checking");
+  const probe = lifecycle.begin("conversations");
+  assert.equal(lifecycle.acceptResourceResponse("conversations", probe, 200), true);
+  assert.equal(lifecycle.getSnapshot().session, "authenticated");
+  assert.equal(lifecycle.canSend(), true);
+  assert.equal(posts, 1, "subsequent sign-in must not replay a completion");
+});
+
+test("unmount aborts sign-out ownership and ignores a late revocation result", async () => {
+  const pending = deferred();
+  let signal;
+  const { lifecycle, clears } = harness();
+  const revocation = lifecycle.signOut((owner) => { signal = owner; return pending.promise; });
+  lifecycle.dispose();
+  assert.equal(signal.aborted, true);
+  pending.resolve();
+  await revocation;
+  assert.equal(clears(), 1);
+});
+
+test("shortcut bindings match exact modifiers and reject overlays, editable controls and repeats", () => {
+  const event = {
+    code: "KeyN", ctrlKey: true, metaKey: false, altKey: true, shiftKey: true,
+    isComposing: false, repeat: false, defaultPrevented: false, getModifierState: () => false,
+  };
+  const context = { mac: false, editable: false, overlay: false, desktop: true };
+  assert.equal(matchChatShortcut(event, context), "new-chat");
+  assert.equal(matchChatShortcut({ ...event, code: "KeyK" }, context), "search");
+  assert.equal(matchChatShortcut({ ...event, code: "KeyB" }, context), "sidebar");
+  assert.equal(matchChatShortcut({ ...event, code: "KeyB" }, { ...context, desktop: false }), undefined);
+  for (const change of [
+    { isComposing: true }, { repeat: true }, { defaultPrevented: true }, { getModifierState: () => true },
+    { altKey: false }, { shiftKey: false }, { ctrlKey: false }, { metaKey: true },
+  ]) assert.equal(matchChatShortcut({ ...event, ...change }, context), undefined);
+  assert.equal(matchChatShortcut(event, { ...context, overlay: true }), undefined);
+  assert.equal(matchChatShortcut(event, { ...context, editable: true }), undefined);
+  assert.equal(matchChatShortcut({ ...event, ctrlKey: false, metaKey: true }, { ...context, mac: true }), "new-chat");
+  assert.deepEqual(shortcutKeys(true, "N"), ["⌘", "Option", "Shift", "N"]);
+  assert.deepEqual(shortcutKeys(false, "N"), ["Ctrl", "Alt", "Shift", "N"]);
 });

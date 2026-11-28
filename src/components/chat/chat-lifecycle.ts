@@ -2,10 +2,10 @@ import type { CompletionOutcome, RunCompletionInput } from "./chat-client.ts";
 import type { ChatErrorInfo, ChatMessage } from "./types.ts";
 import { deriveConversationTitle } from "./conversation-title.ts";
 
-type Session = "checking" | "authenticated" | "required" | "disabled";
+export type Session = "checking" | "authenticated" | "required" | "disabled" | "signing-out" | "logout-unconfirmed";
 type Phase = "idle" | "history-loading" | "history-failed" | "preparing" | "waiting" |
   "streaming" | "completed" | "reconciling" | "interrupted" | "failed";
-type RequestKey = "transcript" | "models" | "conversations" | "mutation";
+type RequestKey = "transcript" | "models" | "conversations" | "mutation" | "logout";
 
 export interface HistoryPage {
   messages: readonly ChatMessage[];
@@ -70,6 +70,10 @@ export class ChatLifecycle {
 
   private update(patch: Partial<ChatSnapshot>) {
     this.state = { ...this.state, ...patch };
+    this.notify();
+  }
+
+  private notify() {
     for (const listener of this.listeners) listener();
   }
 
@@ -106,13 +110,14 @@ export class ChatLifecycle {
   };
 
   changeSession(session: Exclude<Session, "authenticated">) {
+    this.state = { ...initial, session, clearSignal: this.state.clearSignal + 1 };
     this.dispose();
     this.clearSessionData();
-    this.update({ ...initial, session, clearSignal: this.state.clearSignal + 1 });
+    this.notify();
   }
 
   acceptResourceResponse(key: "models" | "conversations", owner: AbortController, status: number) {
-    if (!this.owns(key, owner)) return false;
+    if (!this.owns(key, owner) || !this.canReadProtected()) return false;
     if (status === 401 || status === 404) {
       this.changeSession(status === 401 ? "required" : "disabled");
       return false;
@@ -121,6 +126,22 @@ export class ChatLifecycle {
       this.update({ session: "authenticated" });
     }
     return true;
+  }
+
+  canReadProtected() {
+    return this.state.session === "authenticated" || this.state.session === "checking";
+  }
+
+  async signOut(revoke: (signal: AbortSignal) => Promise<void>) {
+    if (this.state.session !== "authenticated" && this.state.session !== "logout-unconfirmed") return;
+    this.changeSession("signing-out");
+    const owner = this.begin("logout");
+    try {
+      await revoke(owner.signal);
+      if (this.owns("logout", owner)) this.changeSession("required");
+    } catch {
+      if (this.owns("logout", owner)) this.changeSession("logout-unconfirmed");
+    }
   }
 
   reset() {

@@ -1,4 +1,4 @@
-import { Pin, PinOff } from "lucide-react";
+import { Pin } from "lucide-react";
 import { useSyncExternalStore } from "react";
 import type { PublicConversation } from "@/lib/gateway-chat";
 import { ConversationMenu } from "./conversation-menu";
@@ -20,7 +20,7 @@ interface ConversationListProps {
   readonly pendingId?: string | null | undefined;
 }
 
-const actionClass = "billy-nav-button inline-flex items-center size-9 shrink-0 justify-center text-secondary-text";
+const actionClass = "billy-conversation-actions billy-nav-button inline-flex items-center size-9 shrink-0 justify-center text-secondary-text";
 
 function getLocalDay() {
   const today = new Date();
@@ -67,32 +67,30 @@ export function ConversationList({
               const title = conversationTitle(conversation);
               const active = conversation.id === activeId;
               const busy = conversation.id === pendingId;
-              const PinAction = conversation.pinned ? PinOff : Pin;
-              const pinLabel = (conversation.pinned ? "Unpin " : "Pin ") + title;
+              async function togglePin() {
+                const history = document.activeElement?.closest("nav");
+                await onTogglePin(conversation);
+                requestAnimationFrame(() => {
+                  if (document.activeElement !== document.body) return;
+                  const row = history?.querySelector(`[data-conversation-row="${CSS.escape(conversation.id)}"]`);
+                  row?.querySelector("button")?.focus();
+                });
+              }
               return (
-                <li key={conversation.id} data-conversation-row={conversation.id}
+                <li key={conversation.id} data-conversation-row={conversation.id} data-active={active}
                   className={active ? "flex min-w-0 items-center rounded-lg bg-selected" : "flex min-w-0 items-center rounded-lg hover:bg-[var(--billy-hover)]"}>
                   <button type="button" onClick={() => onSelect(conversation.id)} aria-current={active ? "true" : undefined}
+                    aria-label={conversation.pinned ? title + ", pinned" : undefined}
                     title={title} className="billy-focus min-w-0 flex-1 truncate rounded-lg px-2 py-2 text-left text-sm aria-current:font-semibold">
                     {title}
                   </button>
+                  {conversation.pinned ? <Pin size={13} strokeWidth={1.75} className="shrink-0 text-secondary-text" aria-hidden="true" /> : null}
                   <ConversationMenu label={"Actions for " + title} disabled={busy} triggerClassName={actionClass}
                     items={[
                       { key: "rename", label: "Rename", onSelect: () => onRename(conversation) },
+                      { key: "pin", label: conversation.pinned ? "Unpin" : "Pin", onSelect: () => { void togglePin(); } },
                       { key: "delete", label: "Delete", destructive: true, onSelect: () => onDelete(conversation) },
                     ]} />
-                  <button type="button" onClick={async (event) => {
-                    const history = event.currentTarget.closest("nav");
-                    await onTogglePin(conversation);
-                    requestAnimationFrame(() => {
-                      if (document.activeElement !== document.body) return;
-                      const row = history?.querySelector(`[data-conversation-row="${CSS.escape(conversation.id)}"]`);
-                      row?.querySelector("button")?.focus();
-                    });
-                  }} disabled={busy}
-                    aria-pressed={conversation.pinned} title={pinLabel} aria-label={pinLabel} className={actionClass}>
-                    <PinAction size={16} strokeWidth={1.75} aria-hidden="true" />
-                  </button>
                 </li>
               );
             })}

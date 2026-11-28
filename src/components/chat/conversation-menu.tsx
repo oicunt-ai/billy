@@ -1,13 +1,14 @@
 "use client";
 
 import { Ellipsis } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 export interface ConversationMenuItem {
   readonly key: string;
   readonly label: string;
   readonly onSelect: () => void;
   readonly destructive?: boolean | undefined;
+  readonly icon?: ReactNode;
 }
 
 interface ConversationMenuProps {
@@ -17,6 +18,8 @@ interface ConversationMenuProps {
   readonly disabled?: boolean | undefined;
   /** Trigger styling, so rows and the header each keep their own rhythm. */
   readonly triggerClassName?: string | undefined;
+  readonly triggerContent?: ReactNode;
+  readonly align?: "start" | "end";
 }
 
 const MENU_WIDTH_PX = 176;
@@ -36,9 +39,11 @@ export function ConversationMenu({
   items,
   disabled,
   triggerClassName,
+  triggerContent,
+  align = "end",
 }: ConversationMenuProps) {
   const [open, setOpen] = useState(false);
-  const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
+  const [position, setPosition] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const menuId = useId();
@@ -62,17 +67,24 @@ export function ConversationMenu({
     const rect = trigger.getBoundingClientRect();
     const height = items.length * ITEM_HEIGHT_PX + 8;
     const below = rect.bottom + GAP_PX;
+    const viewport = window.visualViewport;
+    const viewBottom = (viewport?.offsetTop ?? 0) + (viewport?.height ?? window.innerHeight);
+    const viewTop = (viewport?.offsetTop ?? 0) + GAP_PX;
+    const width = Math.min(MENU_WIDTH_PX, window.innerWidth - GAP_PX * 2);
+    const spaceBelow = viewBottom - below - GAP_PX;
+    const spaceAbove = rect.top - GAP_PX - viewTop;
+    const above = height > spaceBelow && spaceAbove > spaceBelow;
+    const maxHeight = Math.max(0, above ? spaceAbove : spaceBelow);
     setPosition({
-      top:
-        below + height > window.innerHeight
-          ? Math.max(GAP_PX, rect.top - GAP_PX - height)
-          : below,
+      top: above ? rect.top - GAP_PX - Math.min(height, maxHeight) : below,
       left: Math.max(
         GAP_PX,
-        Math.min(rect.right - MENU_WIDTH_PX, window.innerWidth - MENU_WIDTH_PX - GAP_PX),
+        Math.min(align === "start" ? rect.left : rect.right - width, window.innerWidth - width - GAP_PX),
       ),
+      width,
+      maxHeight,
     });
-  }, [open, items.length]);
+  }, [open, items.length, align]);
 
   // Focus the first item once the popup exists: it is rendered only after
   // its position is measured, so this cannot live in the effect above.
@@ -95,14 +107,15 @@ export function ConversationMenu({
       if (menuRef.current?.contains(target) || triggerRef.current?.contains(target)) {
         return;
       }
-      close(false);
+      close(menuRef.current?.contains(document.activeElement) ?? false);
     }
     // The popup is positioned in viewport coordinates, so it cannot follow
     // the trigger when the page or the list moves: close instead of drift.
     // A resize without a size change moves nothing, so it is ignored.
     const openedWidth = window.innerWidth;
     const openedHeight = window.innerHeight;
-    function handleViewportChange() {
+    function handleViewportChange(event: Event) {
+      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return;
       close(menuRef.current?.contains(document.activeElement) ?? false);
     }
     function handleResize() {
@@ -143,7 +156,9 @@ export function ConversationMenu({
     event.preventDefault();
     const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
     const step = event.key === "ArrowDown" ? 1 : -1;
-    buttons[(index + step + buttons.length) % buttons.length]?.focus({ preventScroll: true });
+    const next = buttons[(index + step + buttons.length) % buttons.length];
+    next?.focus({ preventScroll: true });
+    next?.scrollIntoView({ block: "nearest" });
   }
 
   return (
@@ -160,7 +175,7 @@ export function ConversationMenu({
         aria-controls={open ? menuId : undefined}
         className={triggerClassName}
       >
-        <Ellipsis size={16} strokeWidth={1.75} aria-hidden="true" />
+        {triggerContent ?? <Ellipsis size={16} strokeWidth={1.75} aria-hidden="true" />}
       </button>
       {open && position !== null ? (
         <div
@@ -169,8 +184,8 @@ export function ConversationMenu({
           role="menu"
           aria-label={label}
           onKeyDown={handleMenuKeyDown}
-          style={{ top: position.top, left: position.left, width: MENU_WIDTH_PX }}
-          className="fixed z-50 flex flex-col rounded-xl border border-divider bg-surface py-1 shadow-xl"
+          style={position}
+          className="fixed z-50 flex flex-col overflow-y-auto rounded-xl border border-divider bg-surface py-1 shadow-lg"
         >
           {items.map((item) => (
             <button
@@ -183,11 +198,11 @@ export function ConversationMenu({
                 close(true);
                 item.onSelect();
               }}
-              className={`px-3 py-2 text-left text-sm transition-colors billy-focus hover:bg-[var(--billy-hover)] focus-visible:bg-[var(--billy-hover)] ${
+              className={`flex h-9 shrink-0 items-center gap-2 px-3 text-left text-sm transition-colors billy-focus hover:bg-[var(--billy-hover)] focus-visible:bg-[var(--billy-hover)] ${
                 item.destructive ? "text-danger" : "text-primary-text"
               }`}
             >
-              {item.label}
+              {item.icon}{item.label}
             </button>
           ))}
         </div>

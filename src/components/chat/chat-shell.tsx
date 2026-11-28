@@ -1,10 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   Sidebar,
   useSidebarCollapse,
 } from "./sidebar";
+import { AccountMenu } from "./account-menu";
+import { SettingsDialog, type SettingsSection } from "./settings-dialog";
+import { isMacPlatform, matchChatShortcut } from "./chat-shortcuts";
 import { ChatHeader } from "./chat-header";
 import { MessageList } from "./message-list";
 import { Composer } from "./composer";
@@ -262,8 +265,24 @@ const chatTransport = {
     signal: AbortSignal.any([...(input.signal ? [input.signal] : []), AbortSignal.timeout(125_000)]),
   }),
 };
+async function revokeDevSession(signal: AbortSignal) {
+  const response = await fetch("/api/dev-session", {
+    method: "DELETE",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+  });
+  // The endpoint returns 401 when there is already no valid session to revoke.
+  if (response.status === 401) return;
+  if (!response.ok) throw new Error("Sign-out could not be confirmed.");
+  const body: unknown = await response.json();
+  if (!body || typeof body !== "object" || !("ok" in body) || body.ok !== true) {
+    throw new Error("Sign-out could not be confirmed.");
+  }
+}
+
 export function ChatShell() {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
+  const settingsOpener = useRef<HTMLElement | null>(null);
 
   const [models, setModels] = useState<readonly PublicModel[]>([]);
   const [modelsStatus, setModelsStatus] = useState<ModelPickerStatus>("loading");
@@ -335,6 +354,7 @@ export function ChatShell() {
     return () => viewport.removeEventListener("resize", resize);
   }, []);
   const authed = chat.session === "authenticated";
+  const sessionLocked = chat.session === "signing-out" || chat.session === "logout-unconfirmed";
   const sessionStatus = chat.session === "required" ? "login-required" :
     chat.session === "disabled" ? "disabled" : undefined;
   const status: ChatStatus = error !== null ? "error" :
@@ -361,6 +381,7 @@ export function ChatShell() {
   const visibleConversations = filterConversations(conversations, searchQuery);
 
   const loadModels = useCallback(async () => {
+    if (!lifecycle.canReadProtected()) return;
     const owner = lifecycle.begin("models");
     setModelsStatus("loading");
     setModelsError(undefined);
@@ -391,7 +412,7 @@ export function ChatShell() {
   }, [lifecycle]);
 
   const loadConversations = useCallback(async (background = false) => {
-    if (lifecycle.busy("mutation")) return;
+    if (!lifecycle.canReadProtected() || lifecycle.busy("mutation")) return;
     const owner = lifecycle.begin("conversations");
     if (!background) setConvListStatus("loading");
     setConvListError(undefined);
@@ -439,6 +460,63 @@ export function ChatShell() {
     lifecycle.reset();
     if (mobileOpen) closeMobileDrawer();
   }
+
+  function handleSignOut() {
+    void lifecycle.signOut(revokeDevSession);
+  }
+
+  function openSettings(section: SettingsSection, signOut = false) {
+    settingsOpener.current = mobileOpen
+      ? menuButtonRef.current
+      : document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (mobileOpen) setMobileOpen(false);
+    setSettingsSection(section);
+    if (signOut) handleSignOut();
+  }
+
+  function closeSettings() {
+    setSettingsSection(null);
+    requestAnimationFrame(() => {
+      const opener = settingsOpener.current;
+      if (opener?.isConnected && opener.getClientRects().length > 0) {
+        opener.focus({ preventScroll: true });
+      } else {
+        const fallback = matchMedia("(min-width: 48rem)").matches
+          ? collapseButtonRef.current ?? expandButtonRef.current : menuButtonRef.current;
+        fallback?.focus({ preventScroll: true });
+      }
+    });
+  }
+
+  const onShortcut = useEffectEvent((event: KeyboardEvent) => {
+    const target = event.target instanceof Element ? event.target : null;
+    const desktop = matchMedia("(min-width: 48rem)").matches;
+    const action = matchChatShortcut(event, {
+      mac: isMacPlatform(),
+      editable: !!target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="combobox"]'),
+      overlay: !!document.querySelector('dialog[open], [role="menu"]'),
+      desktop,
+    });
+    if (!action || sessionLocked) return;
+    event.preventDefault();
+    if (action === "new-chat") handleNewChat();
+    else if (action === "sidebar") {
+      if (sidebar.collapsed) sidebar.expand();
+      else sidebar.collapse();
+    } else if (desktop) {
+      if (sidebar.collapsed) sidebar.expand("search");
+      else sidebar.searchInputRef.current?.focus();
+    } else {
+      setMobileOpen(true);
+      requestAnimationFrame(() => sidebar.mobileSearchRef.current?.focus());
+    }
+  });
+
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => onShortcut(event);
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, []);
 
   async function handleTogglePin(conversation: PublicConversation) {
     if (lifecycle.getSnapshot().session !== "authenticated" || lifecycle.busy("mutation")) return;
@@ -592,6 +670,7 @@ export function ChatShell() {
     : chat.phase === "history-failed" ? "Reopen this conversation or start a new chat."
     : chat.session === "disabled" ? "Chat is unavailable in this environment."
     : chat.session === "checking" ? "Waiting for session verification."
+    : sessionLocked ? "Sign-out is pending. Chat is paused."
     : !authed ? "Sign in to enable sending."
     : selectedModelId === null ? "No selectable model available." : "";
 
@@ -606,13 +685,14 @@ export function ChatShell() {
         searchInputRef={sidebar.searchInputRef}
         historyNavRef={sidebar.historyNavRef}
         onExpand={sidebar.expand}
-        appearanceRef={sidebar.appearanceRef}
+        mobileSearchRef={sidebar.mobileSearchRef}
+        renderAccount={(rail) => <AccountMenu session={chat.session} rail={rail} onOpen={openSettings} />}
         onCloseMobile={closeMobileDrawer}
         onNewChat={handleNewChat}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
         authed={authed}
-        conversationsSection={
+        conversationsSection={sessionLocked ? null :
           <div>
             <ConversationList
               status={sessionStatus ?? convListStatus}
@@ -643,7 +723,7 @@ export function ChatShell() {
           menuButtonRef={menuButtonRef}
           onOpenMenu={() => setMobileOpen(true)}
           onNewChat={handleNewChat}
-          modelPicker={
+          modelPicker={sessionLocked ? null :
             <ModelPicker
               variant="compact"
               status={sessionStatus ?? modelsStatus}
@@ -690,6 +770,17 @@ export function ChatShell() {
           />
         ) : null}
 
+        {sessionLocked ? (
+          <div className="flex flex-wrap items-center gap-3 border-b border-divider px-4 py-2 text-sm text-secondary-text">
+            <p role={chat.session === "signing-out" ? "status" : "alert"}>
+              {chat.session === "signing-out" ? "Signing out…" : "Sign-out could not be confirmed. Chat is paused."}
+            </p>
+            {chat.session === "logout-unconfirmed" ? (
+              <button type="button" className="billy-control text-xs" onClick={handleSignOut}>Retry sign-out</button>
+            ) : null}
+          </div>
+        ) : null}
+
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
           {welcome ? null : (
             <MessageList
@@ -714,6 +805,9 @@ export function ChatShell() {
           />
         </main>
       </div>
+
+      <SettingsDialog section={settingsSection} session={chat.session} onNavigate={setSettingsSection}
+        onClose={closeSettings} onSignOut={handleSignOut} />
 
       <RenameDialog
         open={renameTarget !== null}

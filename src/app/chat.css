@@ -104,3 +104,24 @@ html, body { background: var(--billy-canvas); }
 .billy-syntax-string { color: light-dark(#23623a, #a4d9a5); }
 .billy-syntax-number { color: light-dark(#8c4c13, #f2bf86); }
 .billy-syntax-tag { color: light-dark(#284f97, #a9c7ff); }
+
+.billy-settings-dialog {
+  max-height: calc(100dvh - 1.5rem);
+}
+.billy-settings-dialog > div {
+  max-height: calc(100dvh - 1.625rem);
+  min-height: min(22rem, calc(100dvh - 1.625rem));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .billy-conversation-actions {
+    opacity: 0;
+    transition: opacity var(--billy-motion), background-color var(--billy-motion);
+  }
+  [data-conversation-row]:hover .billy-conversation-actions,
+  [data-conversation-row]:focus-within .billy-conversation-actions,
+  [data-conversation-row][data-active="true"] .billy-conversation-actions,
+  .billy-conversation-actions[aria-expanded="true"] {
+    opacity: 1;
+  }
+}

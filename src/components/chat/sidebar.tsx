@@ -1,6 +1,6 @@
 import Image from "next/image";
 import { History, PanelLeftClose, PanelLeftOpen, Search, Settings2, SquarePen, X } from "lucide-react";
-import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from "react";
+import { useLayoutEffect, useId, useRef, useState, type ReactNode, type Ref } from "react";
 import { AppearanceControl } from "@/components/appearance/appearance-control";
 
 type RailExpandTarget = "sidebar" | "search" | "history" | "appearance";
@@ -12,6 +12,7 @@ export function useSidebarCollapse() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const historyNavRef = useRef<HTMLElement>(null);
   const appearanceRef = useRef<HTMLDivElement>(null);
+  const mobileSearchRef = useRef<HTMLInputElement>(null);
 
   function collapse() {
     setCollapsed(true);
@@ -31,7 +32,7 @@ export function useSidebarCollapse() {
     });
   }
 
-  return { collapsed, collapse, expand, collapseButtonRef, expandButtonRef, searchInputRef, historyNavRef, appearanceRef } as const;
+  return { collapsed, collapse, expand, collapseButtonRef, expandButtonRef, searchInputRef, historyNavRef, appearanceRef, mobileSearchRef } as const;
 }
 
 interface SidebarProps {
@@ -42,6 +43,8 @@ interface SidebarProps {
   searchQuery: string;
   onSearchChange: (value: string) => void;
   authed?: boolean;
+  renderAccount?: ((rail: boolean) => ReactNode) | undefined;
+  mobileSearchRef?: Ref<HTMLInputElement> | undefined;
   collapsed: boolean;
   onCollapse: () => void;
   collapseButtonRef: Ref<HTMLButtonElement>;
@@ -56,9 +59,9 @@ const icon = { size: 16, strokeWidth: 1.75, "aria-hidden": true } as const;
 const iconButton = "billy-nav-button inline-flex items-center size-11 shrink-0 justify-center";
 
 function SidebarPanel({
-  onNewChat, conversationsSection, searchQuery, onSearchChange, authed,
+  onNewChat, conversationsSection, searchQuery, onSearchChange, authed, renderAccount,
   onToggle, collapseButtonRef, searchInputRef, historyNavRef, appearanceRef, mobile = false,
-}: Pick<SidebarProps, "onNewChat" | "conversationsSection" | "searchQuery" | "onSearchChange" | "authed"> &
+}: Pick<SidebarProps, "onNewChat" | "conversationsSection" | "searchQuery" | "onSearchChange" | "authed" | "renderAccount"> &
   Partial<Pick<SidebarProps, "collapseButtonRef" | "searchInputRef" | "historyNavRef" | "appearanceRef">> & {
     onToggle: () => void;
     mobile?: boolean;
@@ -91,9 +94,11 @@ function SidebarPanel({
         className="billy-focus min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 py-1">
         {conversationsSection}
       </nav>
-      <footer className="shrink-0 border-t border-divider px-1 pt-3">
+      <footer className="shrink-0 border-t border-divider pt-2">
+        {renderAccount ? renderAccount(false) : <>
         <div ref={appearanceRef}><AppearanceControl compact /></div>
         <p className="mt-3 text-xs text-secondary-text">{authed ? "Local developer session" : "Development session"}</p>
+        </>}
       </footer>
     </div>
   );
@@ -102,9 +107,13 @@ function SidebarPanel({
 function MobileDrawer({ mobileOpen, onCloseMobile, children }: Pick<SidebarProps, "mobileOpen" | "onCloseMobile"> & { children: ReactNode }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = dialogRef.current;
-    if (!dialog || !mobileOpen) return;
+    if (!dialog) return;
+    if (!mobileOpen) {
+      dialog.close();
+      return;
+    }
     const desktop = matchMedia("(min-width: 48rem)");
     if (desktop.matches) {
       onCloseMobile();
@@ -117,10 +126,6 @@ function MobileDrawer({ mobileOpen, onCloseMobile, children }: Pick<SidebarProps
     desktop.addEventListener("change", onBreakpoint);
     return () => desktop.removeEventListener("change", onBreakpoint);
   }, [mobileOpen, onCloseMobile]);
-
-  useEffect(() => {
-    if (!mobileOpen) dialogRef.current?.close();
-  }, [mobileOpen]);
 
   return (
     <dialog ref={dialogRef} aria-label="BILLY sidebar"
@@ -135,9 +140,9 @@ function MobileDrawer({ mobileOpen, onCloseMobile, children }: Pick<SidebarProps
 export function Sidebar({
   mobileOpen, onCloseMobile, onNewChat, conversationsSection, searchQuery, onSearchChange,
   authed, collapsed, onCollapse, collapseButtonRef, expandButtonRef, searchInputRef,
-  historyNavRef, appearanceRef, onExpand,
+  historyNavRef, appearanceRef, onExpand, renderAccount, mobileSearchRef,
 }: SidebarProps) {
-  const panel = { onNewChat, conversationsSection, searchQuery, onSearchChange, authed };
+  const panel = { onNewChat, conversationsSection, searchQuery, onSearchChange, authed, renderAccount };
   return (
     <>
       <aside aria-label="BILLY sidebar" className="billy-sidebar hidden min-h-0 shrink-0 border-r border-divider bg-sidebar md:block"
@@ -151,13 +156,17 @@ export function Sidebar({
               onClick={() => onExpand("search")} className={iconButton}><Search {...icon} /></button>
             <button type="button" aria-label="Conversation history" title="Conversation history"
               onClick={() => onExpand("history")} className={iconButton}><History {...icon} /></button>
-            <button type="button" aria-label="Appearance" title="Appearance"
-              onClick={() => onExpand("appearance")} className={`${iconButton} mt-auto`}><Settings2 {...icon} /></button>
+            <div className="mt-auto">
+              {renderAccount ? renderAccount(true) : (
+                <button type="button" aria-label="Appearance" title="Appearance"
+                  onClick={() => onExpand("appearance")} className={iconButton}><Settings2 {...icon} /></button>
+              )}
+            </div>
           </div>
         ) : <SidebarPanel {...panel} onToggle={onCollapse} collapseButtonRef={collapseButtonRef} searchInputRef={searchInputRef} historyNavRef={historyNavRef} appearanceRef={appearanceRef} />}
       </aside>
       <MobileDrawer mobileOpen={mobileOpen} onCloseMobile={onCloseMobile}>
-        <SidebarPanel {...panel} onToggle={onCloseMobile} mobile />
+        <SidebarPanel {...panel} onToggle={onCloseMobile} searchInputRef={mobileSearchRef ?? null} mobile />
       </MobileDrawer>
     </>
   );
