@@ -1,3 +1,4 @@
+import { isComposerSendKey } from "./chat-client";
 import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 
@@ -198,7 +199,9 @@ export function Composer({
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key === "Enter" && !event.shiftKey) {
+    if (isComposerSendKey({
+      key: event.key, shiftKey: event.shiftKey, isComposing: event.nativeEvent.isComposing,
+    })) {
       // Take over Enter so it never inserts a newline or submits a
       // request while sending is unavailable. Shift+Enter keeps its
       // native newline behavior.

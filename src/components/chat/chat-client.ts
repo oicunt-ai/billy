@@ -118,7 +118,7 @@ export class SseParser {
   private buffer = "";
 
   push(chunk: string): PublicStreamEvent[] {
-    this.buffer += chunk.replace(/\r\n/g, "\n");
+    this.buffer = (this.buffer + chunk).replace(/\r\n/g, "\n");
     const events: PublicStreamEvent[] = [];
     for (;;) {
       const boundary = this.buffer.indexOf("\n\n");
@@ -156,6 +156,12 @@ export interface RunCompletionInput {
 export type CompletionOutcome =
   | { readonly ok: true }
   | { readonly ok: false; readonly code: string; readonly message: string };
+
+export function isComposerSendKey(event: { key: string; shiftKey: boolean; isComposing: boolean }) {
+  return event.key === "Enter" && !event.shiftKey && !event.isComposing;
+}
+
+const abortedOutcome = { ok: false, code: "ABORTED", message: "The request was cancelled." } as const;
 
 function aborted(signal: AbortSignal | undefined, error: unknown): boolean {
   return (
@@ -201,11 +207,16 @@ export async function runCompletionStream(
     });
   } catch (error) {
     if (aborted(input.signal, error)) {
-      return { ok: false, code: "ABORTED", message: "The request was cancelled." };
+      return abortedOutcome;
     }
     return { ok: false, code: "CONNECTION_FAILED", message: "Could not reach BILLY." };
   }
 
+  if (input.signal?.aborted || response.status === 401) {
+    void response.body?.cancel().catch(() => {});
+    return input.signal?.aborted ? abortedOutcome :
+      { ok: false, code: "AUTH_REQUIRED", message: "Developer sign-in required." };
+  }
   if (!response.ok) {
     let code = "REQUEST_FAILED";
     let message = "The request failed.";
@@ -218,7 +229,7 @@ export async function runCompletionStream(
     } catch {
       // Keep the default failure.
     }
-    return { ok: false, code, message };
+    return input.signal?.aborted ? abortedOutcome : { ok: false, code, message };
   }
 
   const reader = response.body?.getReader();
@@ -228,11 +239,15 @@ export async function runCompletionStream(
 
   const parser = new SseParser();
   const decoder = new TextDecoder();
-  let terminal = false;
+  let reachedEnd = false;
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  input.signal?.addEventListener("abort", cancel, { once: true });
   try {
-    for (;;) {
+    while (!input.signal?.aborted) {
       const { done, value } = await reader.read();
+      if (input.signal?.aborted) return abortedOutcome;
       if (done) {
+        reachedEnd = true;
         break;
       }
       let events: PublicStreamEvent[];
@@ -244,8 +259,9 @@ export async function runCompletionStream(
         }
         throw error;
       }
-      for (const event of events) {
-        if (terminal) {
+      for (const [index, event] of events.entries()) {
+        if (input.signal?.aborted) return abortedOutcome;
+        if (event.event !== "token" && index < events.length - 1) {
           return {
             ok: false,
             code: "STREAM_PROTOCOL_ERROR",
@@ -255,7 +271,10 @@ export async function runCompletionStream(
         if (event.event === "token") {
           input.onToken(event.delta);
         } else if (event.event === "finish") {
-          terminal = true;
+          if (event.finishReason === "cancelled" || event.finishReason === "error") {
+            return { ok: false, code: "STREAM_INTERRUPTED", message: "The response stopped before finishing." };
+          }
+          return { ok: true };
         } else {
           return { ok: false, code: event.code, message: event.message };
         }
@@ -263,23 +282,18 @@ export async function runCompletionStream(
     }
   } catch (error) {
     if (aborted(input.signal, error)) {
-      return { ok: false, code: "ABORTED", message: "The request was cancelled." };
+      return abortedOutcome;
     }
     return { ok: false, code: "STREAM_FAILED", message: "The connection was interrupted." };
   } finally {
-    try {
-      reader.releaseLock();
-    } catch {
-      // Reader already released or cancelled.
-    }
+    input.signal?.removeEventListener("abort", cancel);
+    if (!reachedEnd) cancel();
+    reader.releaseLock();
   }
 
-  if (!terminal) {
-    return {
+  return input.signal?.aborted ? abortedOutcome : {
       ok: false,
       code: "STREAM_INTERRUPTED",
       message: "The response stopped before finishing.",
     };
-  }
-  return { ok: true };
 }

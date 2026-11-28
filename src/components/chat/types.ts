@@ -4,6 +4,7 @@ export interface ChatMessage {
   readonly id: string;
   readonly role: ChatRole;
   readonly content: string;
+  readonly persistence?: "pending" | "not-sent" | "unconfirmed" | "interrupted" | undefined;
   /**
    * True while a streamed assistant reply is still arriving. Cleared on
    * terminal `finish`; a failed stream keeps partial text with the flag

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   Sidebar,
   useSidebarCollapse,
@@ -15,10 +15,11 @@ import { ConversationMenu } from "./conversation-menu";
 import { DeleteDialog, RenameDialog } from "./conversation-dialogs";
 import { conversationTitle, filterConversations } from "./conversation-utils";
 import { runCompletionStream } from "./chat-client";
+import { ChatLifecycle, isSending, SessionRequired } from "./chat-lifecycle";
 import { isModelSelectable, type PublicModel } from "./model-utils";
 import { messageContentToText } from "./message-content";
 import type { PublicConversation } from "@/lib/gateway-chat";
-import type { ChatErrorInfo, ChatMessage, ChatStatus } from "./types";
+import type { ChatMessage, ChatStatus } from "./types";
 
 function toModelList(body: unknown): PublicModel[] {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
@@ -152,6 +153,7 @@ function bffErrorMessage(body: unknown, fallback: string): string {
 async function requestConversationMutation(
   method: "PATCH" | "DELETE",
   id: string,
+  signal: AbortSignal,
   body?: Record<string, unknown>,
 ): Promise<unknown> {
   const fallback =
@@ -162,6 +164,7 @@ async function requestConversationMutation(
   try {
     response = await fetch(`/api/conversations/${encodeURIComponent(id)}`, {
       method,
+      signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
       headers:
         body === undefined
           ? { Accept: "application/json" }
@@ -171,6 +174,7 @@ async function requestConversationMutation(
   } catch {
     throw new Error("Could not reach BILLY.");
   }
+  if (response.status === 401) throw new SessionRequired();
   let payload: unknown = null;
   try {
     payload = await response.json();
@@ -193,20 +197,73 @@ function replaceConversation(
   );
 }
 
+async function createConversation(signal: AbortSignal): Promise<string> {
+  let response: Response;
+  try {
+    response = await fetch("/api/conversations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: "{}",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+    });
+  } catch {
+    throw new Error(signal.aborted ? "ABORTED" : "Could not reach BILLY.");
+  }
+  if (!response.ok) {
+    if (response.status === 401) throw new SessionRequired();
+    let message = "Could not start a conversation.";
+    try {
+      message = bffErrorMessage(await response.json(), message);
+    } catch {
+      // Keep the default message.
+    }
+    throw new Error(message);
+  }
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    throw new Error("Could not start a conversation.");
+  }
+  if (body !== null && typeof body === "object" && !Array.isArray(body)) {
+    const conversation = (body as Record<string, unknown>)["conversation"];
+    if (
+      conversation !== null &&
+      typeof conversation === "object" &&
+      !Array.isArray(conversation) &&
+      typeof (conversation as Record<string, unknown>)["id"] === "string" &&
+      ((conversation as Record<string, unknown>)["id"] as string) !== ""
+    ) {
+      return (conversation as Record<string, unknown>)["id"] as string;
+    }
+  }
+  throw new Error("Could not start a conversation.");
+}
+
+async function loadHistory(id: string, signal: AbortSignal) {
+  const response = await fetch(
+    "/api/conversations/" + encodeURIComponent(id) + "/messages",
+    { headers: { Accept: "application/json" }, signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) },
+  );
+  if (response.status === 401) throw new SessionRequired();
+  const body: unknown = await response.json();
+  if (!response.ok) throw new Error(bffErrorMessage(body, "Could not load messages."));
+  if (body === null || typeof body !== "object" || !("messages" in body) || !Array.isArray(body.messages)) {
+    throw new Error("Saved history could not be read.");
+  }
+  return { messages: toChatMessages(body), hasMore: hasMoreMessages(body) };
+}
+
+const chatTransport = {
+  create: createConversation,
+  history: loadHistory,
+  complete: (input: Parameters<typeof runCompletionStream>[0]) => runCompletionStream({
+    ...input,
+    signal: AbortSignal.any([...(input.signal ? [input.signal] : []), AbortSignal.timeout(125_000)]),
+  }),
+};
 export function ChatShell() {
-  // Active conversation state lives in React only: the server-generated
-  // ID, the visible messages, and the selected model. Saved history loads
-  // from the backend on selection and is never re-sent — the server
-  // hydrates it and new turns submit only the new user message.
-  const [messages, setMessages] = useState<readonly ChatMessage[]>([]);
-  const [status, setStatus] = useState<ChatStatus>("idle");
-  const [error, setError] = useState<ChatErrorInfo | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [conversationId, setConversationId] = useState<string | null>(null);
-  const [sending, setSending] = useState(false);
-  const [authed, setAuthed] = useState(false);
-  const [clearSignal, setClearSignal] = useState(0);
-  const abortRef = useRef<AbortController | null>(null);
 
   const [models, setModels] = useState<readonly PublicModel[]>([]);
   const [modelsStatus, setModelsStatus] = useState<ModelPickerStatus>("loading");
@@ -218,7 +275,6 @@ export function ChatShell() {
     useState<ConversationListStatus>("loading");
   const [convListError, setConvListError] = useState<string | undefined>(undefined);
   const [convHasMore, setConvHasMore] = useState(false);
-  const [messagesTruncated, setMessagesTruncated] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [pendingConversationId, setPendingConversationId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -230,7 +286,34 @@ export function ChatShell() {
   const [deletePending, setDeletePending] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
-  const selectRequestRef = useRef(0);
+  const [lifecycle] = useState(() => new ChatLifecycle(chatTransport, () => {
+    setModels([]);
+    setModelsStatus("loading");
+    setModelsError(undefined);
+    setSelectedModelId(null);
+    setConversations([]);
+    setConvListStatus("loading");
+    setConvListError(undefined);
+    setConvHasMore(false);
+    setSearchQuery("");
+    setPendingConversationId(null);
+    setActionError(null);
+    setRenameTarget(null);
+    setRenameDraft("");
+    setRenameSaving(false);
+    setRenameError(null);
+    setDeleteTarget(null);
+    setDeletePending(false);
+    setDeleteError(null);
+  }));
+  const chat = useSyncExternalStore(lifecycle.subscribe, lifecycle.getSnapshot, lifecycle.getSnapshot);
+  const { conversationId, messages, error, truncated: messagesTruncated, clearSignal } = chat;
+  const sending = isSending(chat.phase);
+  const authed = chat.session === "authenticated";
+  const sessionStatus = chat.session === "required" ? "login-required" :
+    chat.session === "disabled" ? "disabled" : undefined;
+  const status: ChatStatus = error !== null ? "error" :
+    chat.phase === "waiting" || chat.phase === "preparing" ? "loading" : "idle";
   const sidebar = useSidebarCollapse();
   const { collapseButtonRef, expandButtonRef } = sidebar;
   const closeMobileDrawer = useCallback(() => {
@@ -253,325 +336,87 @@ export function ChatShell() {
   const visibleConversations = filterConversations(conversations, searchQuery);
 
   const loadModels = useCallback(async () => {
+    const owner = lifecycle.begin("models");
     setModelsStatus("loading");
     setModelsError(undefined);
     try {
       const response = await fetch("/api/models", {
         headers: { Accept: "application/json" },
+        signal: AbortSignal.any([owner.signal, AbortSignal.timeout(15_000)]),
       });
-      if (response.status === 401) {
-        setModels([]);
-        setModelsStatus("login-required");
-        setAuthed(false);
-        return;
-      }
-      if (response.status === 404) {
-        setModels([]);
-        setModelsStatus("disabled");
-        setAuthed(false);
-        return;
-      }
-      if (!response.ok) {
-        let message = "Could not load models.";
-        try {
-          message = bffErrorMessage(await response.json(), message);
-        } catch {
-          // Keep the default message.
-        }
-        setModels([]);
-        setModelsStatus("error");
-        setModelsError(message);
-        setAuthed(true);
-        return;
-      }
-      const list = toModelList(await response.json());
+      if (!lifecycle.acceptResourceResponse("models", owner, response.status)) return;
+      const body: unknown = await response.json();
+      if (!lifecycle.owns("models", owner)) return;
+      if (!response.ok) throw new Error(bffErrorMessage(body, "Could not load models."));
+      const list = toModelList(body);
       setModels(list);
       setModelsStatus("ready");
-      setAuthed(true);
       setSelectedModelId((previous) =>
-        previous !== null && list.some((model) => model.id === previous)
-          ? previous
-          : (list.find(isModelSelectable)?.id ?? null),
-      );
-    } catch {
+        list.some((model) => model.id === previous && isModelSelectable(model))
+          ? previous : (list.find(isModelSelectable)?.id ?? null));
+    } catch (error) {
+      if (!lifecycle.owns("models", owner)) return;
       setModels([]);
+      setSelectedModelId(null);
       setModelsStatus("error");
-      setModelsError("Could not load models.");
+      setModelsError(error instanceof Error ? error.message : "Could not load models.");
+    } finally {
+      lifecycle.finish("models", owner);
     }
-  }, []);
+  }, [lifecycle]);
 
-  const loadConversations = useCallback(async () => {
-    setConvListStatus("loading");
+  const loadConversations = useCallback(async (background = false) => {
+    if (lifecycle.busy("mutation")) return;
+    const owner = lifecycle.begin("conversations");
+    if (!background) setConvListStatus("loading");
     setConvListError(undefined);
     try {
       const response = await fetch("/api/conversations", {
         headers: { Accept: "application/json" },
+        signal: AbortSignal.any([owner.signal, AbortSignal.timeout(15_000)]),
       });
-      if (response.status === 401) {
-        setConversations([]);
-        setConvHasMore(false);
-        setConvListStatus("login-required");
-        setAuthed(false);
-        return;
-      }
-      if (response.status === 404) {
-        setConversations([]);
-        setConvHasMore(false);
-        setConvListStatus("disabled");
-        setAuthed(false);
-        return;
-      }
-      if (!response.ok) {
-        let message = "Could not load conversations.";
-        try {
-          message = bffErrorMessage(await response.json(), message);
-        } catch {
-          // Keep the default message.
-        }
-        setConversations([]);
-        setConvHasMore(false);
-        setConvListStatus("error");
-        setConvListError(message);
-        setAuthed(true);
-        return;
-      }
-      const list = toConversationList(await response.json());
+      if (!lifecycle.acceptResourceResponse("conversations", owner, response.status)) return;
+      const body: unknown = await response.json();
+      if (!lifecycle.owns("conversations", owner)) return;
+      if (!response.ok) throw new Error(bffErrorMessage(body, "Could not load conversations."));
+      const list = toConversationList(body);
       setConversations(list.conversations);
       setConvHasMore(list.hasMore);
       setConvListStatus("ready");
-      setAuthed(true);
-    } catch {
-      setConversations([]);
-      setConvHasMore(false);
-      setConvListStatus("error");
-      setConvListError("Could not load conversations.");
+    } catch (error) {
+      if (!lifecycle.owns("conversations", owner)) return;
+      if (!background) setConvListStatus("error");
+      setConvListError(error instanceof Error ? error.message : "Could not load conversations.");
+    } finally {
+      lifecycle.finish("conversations", owner);
     }
-  }, []);
+  }, [lifecycle]);
 
   useEffect(() => {
-    // Initial loads on mount; refreshes only via explicit login or send.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void loadModels();
     void loadConversations();
-  }, [loadModels, loadConversations]);
+    return lifecycle.dispose;
+  }, [lifecycle, loadModels, loadConversations]);
 
-  async function requestConversation(signal: AbortSignal): Promise<string> {
-    let response: Response;
-    try {
-      response = await fetch("/api/conversations", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: "{}",
-        signal,
-      });
-    } catch {
-      throw new Error(signal.aborted ? "ABORTED" : "Could not reach BILLY.");
-    }
-    if (!response.ok) {
-      if (response.status === 401) {
-        setAuthed(false);
-      }
-      let message = "Could not start a conversation.";
-      try {
-        message = bffErrorMessage(await response.json(), message);
-      } catch {
-        // Keep the default message.
-      }
-      throw new Error(message);
-    }
-    let body: unknown;
-    try {
-      body = await response.json();
-    } catch {
-      throw new Error("Could not start a conversation.");
-    }
-    if (body !== null && typeof body === "object" && !Array.isArray(body)) {
-      const conversation = (body as Record<string, unknown>)["conversation"];
-      if (
-        conversation !== null &&
-        typeof conversation === "object" &&
-        !Array.isArray(conversation) &&
-        typeof (conversation as Record<string, unknown>)["id"] === "string" &&
-        ((conversation as Record<string, unknown>)["id"] as string) !== ""
-      ) {
-        return (conversation as Record<string, unknown>)["id"] as string;
-      }
-    }
-    throw new Error("Could not start a conversation.");
-  }
-
-  async function handleSelectConversation(id: string) {
-    // Never yank state out from under an in-flight stream; the user can
-    // switch after it finishes or starts a new chat to abort it.
-    if (sending) {
-      return;
-    }
-    selectRequestRef.current += 1;
-    const request = selectRequestRef.current;
-    setConversationId(id);
-    setMessages([]);
-    setMessagesTruncated(false);
-    setStatus("loading");
-    setError(null);
+  function handleSelectConversation(id: string) {
+    if (isSending(lifecycle.getSnapshot().phase) || lifecycle.getSnapshot().session !== "authenticated") return;
     if (mobileOpen) closeMobileDrawer();
-    try {
-      const response = await fetch(
-        `/api/conversations/${encodeURIComponent(id)}/messages`,
-        { headers: { Accept: "application/json" } },
-      );
-      if (selectRequestRef.current !== request) {
-        return;
-      }
-      if (response.status === 401) {
-        setAuthed(false);
-        setConversations([]);
-        setConvHasMore(false);
-        setConvListStatus("login-required");
-        setStatus("idle");
-        return;
-      }
-      if (!response.ok) {
-        let message = "Could not load messages.";
-        try {
-          message = bffErrorMessage(await response.json(), message);
-        } catch {
-          // Keep the default message.
-        }
-        setStatus("error");
-        setError({ code: "HISTORY_FAILED", message });
-        return;
-      }
-      const body: unknown = await response.json();
-      if (selectRequestRef.current !== request) {
-        return;
-      }
-      setMessages(toChatMessages(body));
-      setMessagesTruncated(hasMoreMessages(body));
-      setStatus("idle");
-    } catch {
-      if (selectRequestRef.current !== request) {
-        return;
-      }
-      setStatus("error");
-      setError({ code: "CONNECTION_FAILED", message: "Could not reach BILLY." });
-    }
+    void lifecycle.select(id);
   }
 
-  async function handleSend(text: string) {
-    const trimmed = text.trim();
-    if (sending || !authed || selectedModelId === null || trimmed === "") {
-      return;
-    }
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setSending(true);
-    setError(null);
-    setStatus("loading");
-    setClearSignal((value) => value + 1);
-    setMessages((previous) => [
-      ...previous,
-      { id: crypto.randomUUID(), role: "user", content: trimmed },
-    ]);
-
-    let convoId = conversationId;
-    let createdNewConversation = false;
-    try {
-      if (convoId === null) {
-        convoId = await requestConversation(controller.signal);
-        setConversationId(convoId);
-        createdNewConversation = true;
-      }
-      const assistantId = crypto.randomUUID();
-      const sentModelName =
-        models.find((model) => model.id === selectedModelId)?.displayName ??
-        selectedModelId;
-      const sentAt = new Date().toLocaleTimeString([], {
-        hour: "numeric",
-        minute: "2-digit",
-      });
-      let firstToken = false;
-      const outcome = await runCompletionStream({
-        body: { conversationId: convoId, model: selectedModelId, message: trimmed },
-        signal: controller.signal,
-        onToken: (delta) => {
-          if (!firstToken) {
-            firstToken = true;
-            setStatus("idle");
-            setMessages((previous) => [
-              ...previous,
-              {
-                id: assistantId,
-                role: "assistant",
-                content: delta,
-                isStreaming: true,
-                model: sentModelName,
-                timestamp: sentAt,
-              },
-            ]);
-          } else {
-            setMessages((previous) =>
-              previous.map((message) =>
-                message.id === assistantId
-                  ? { ...message, content: message.content + delta }
-                  : message,
-              ),
-            );
-          }
-        },
-      });
-      setMessages((previous) =>
-        previous.map((message) =>
-          message.id === assistantId ? { ...message, isStreaming: false } : message,
-        ),
-      );
-      if (controller.signal.aborted) {
-        // New Chat owns the reset state; do not resurrect UI.
-      } else if (outcome.ok) {
-        setStatus("idle");
-        if (createdNewConversation) {
-          void loadConversations();
-        }
-      } else {
-        if (outcome.code === "AUTH_REQUIRED") {
-          setAuthed(false);
-        }
-        setStatus("error");
-        setError({ code: outcome.code, message: outcome.message });
-      }
-    } catch {
-      if (!controller.signal.aborted) {
-        setStatus("error");
-        setError({ code: "CONNECTION_FAILED", message: "Could not reach BILLY." });
-      }
-    } finally {
-      if (abortRef.current === controller) {
-        abortRef.current = null;
-      }
-      setSending(false);
-    }
-  }
-
-  function resetToEmptyChat() {
-    // Abort any in-flight stream, then reset to a fresh chat. The next
-    // message creates a brand-new server-side conversation. Outstanding
-    // history fetches are invalidated so they cannot overwrite the reset.
-    abortRef.current?.abort();
-    abortRef.current = null;
-    selectRequestRef.current += 1;
-    setConversationId(null);
-    setMessages([]);
-    setMessagesTruncated(false);
-    setStatus("idle");
-    setError(null);
-    setSending(false);
+  function handleSend(text: string) {
+    const model = models.find((item) => item.id === selectedModelId && isModelSelectable(item));
+    if (model) void lifecycle.send(text, model.id, model.displayName, () => { void loadConversations(true); });
   }
 
   function handleNewChat() {
-    resetToEmptyChat();
+    lifecycle.reset();
     if (mobileOpen) closeMobileDrawer();
   }
 
   async function handleTogglePin(conversation: PublicConversation) {
+    if (lifecycle.getSnapshot().session !== "authenticated" || lifecycle.busy("mutation")) return;
     if (pendingConversationId !== null) {
       return;
     }
@@ -583,10 +428,13 @@ export function ChatShell() {
     setConversations((previous) =>
       previous.map((item) => (item.id === conversation.id ? { ...item, pinned } : item)),
     );
+    lifecycle.cancel("conversations");
+    const owner = lifecycle.begin("mutation");
     try {
-      const payload = await requestConversationMutation("PATCH", conversation.id, {
+      const payload = await requestConversationMutation("PATCH", conversation.id, owner.signal, {
         pinned,
       });
+      if (!lifecycle.owns("mutation", owner)) return;
       const updated = toConversationEntry(
         (payload as Record<string, unknown> | null)?.["conversation"],
       );
@@ -595,6 +443,11 @@ export function ChatShell() {
       }
       setConversations((previous) => replaceConversation(previous, updated));
     } catch (error) {
+      if (!lifecycle.owns("mutation", owner)) return;
+      if (error instanceof SessionRequired) {
+        lifecycle.changeSession("required");
+        return;
+      }
       setConversations((previous) =>
         previous.map((item) =>
           item.id === conversation.id ? { ...item, pinned: conversation.pinned } : item,
@@ -604,7 +457,11 @@ export function ChatShell() {
         error instanceof Error ? error.message : "Could not update the pinned state.",
       );
     } finally {
-      setPendingConversationId(null);
+      if (lifecycle.owns("mutation", owner)) {
+        lifecycle.finish("mutation", owner);
+        void loadConversations(true);
+        setPendingConversationId(null);
+      }
     }
   }
 
@@ -616,6 +473,7 @@ export function ChatShell() {
   }
 
   async function handleRenameSave() {
+    if (lifecycle.getSnapshot().session !== "authenticated" || lifecycle.busy("mutation")) return;
     const target = renameTarget;
     if (target === null || renameSaving) {
       return;
@@ -627,8 +485,11 @@ export function ChatShell() {
     }
     setRenameSaving(true);
     setRenameError(null);
+    lifecycle.cancel("conversations");
+    const owner = lifecycle.begin("mutation");
     try {
-      const payload = await requestConversationMutation("PATCH", target.id, { title });
+      const payload = await requestConversationMutation("PATCH", target.id, owner.signal, { title });
+      if (!lifecycle.owns("mutation", owner)) return;
       const updated = toConversationEntry(
         (payload as Record<string, unknown> | null)?.["conversation"],
       );
@@ -638,12 +499,21 @@ export function ChatShell() {
       setConversations((previous) => replaceConversation(previous, updated));
       setRenameTarget(null);
     } catch (error) {
+      if (!lifecycle.owns("mutation", owner)) return;
+      if (error instanceof SessionRequired) {
+        lifecycle.changeSession("required");
+        return;
+      }
       // The dialog stays open with the draft; the original title is intact.
       setRenameError(
         error instanceof Error ? error.message : "Could not rename the conversation.",
       );
     } finally {
-      setRenameSaving(false);
+      if (lifecycle.owns("mutation", owner)) {
+        lifecycle.finish("mutation", owner);
+        void loadConversations(true);
+        setRenameSaving(false);
+      }
     }
   }
 
@@ -654,38 +524,51 @@ export function ChatShell() {
   }
 
   async function handleDeleteConfirm() {
+    if (lifecycle.getSnapshot().session !== "authenticated" || lifecycle.busy("mutation")) return;
     const target = deleteTarget;
     if (target === null || deletePending) {
       return;
     }
     setDeletePending(true);
     setDeleteError(null);
+    lifecycle.cancel("conversations");
+    const owner = lifecycle.begin("mutation");
     try {
-      await requestConversationMutation("DELETE", target.id);
+      await requestConversationMutation("DELETE", target.id, owner.signal);
+      if (!lifecycle.owns("mutation", owner)) return;
       setConversations((previous) => previous.filter((item) => item.id !== target.id));
       setDeleteTarget(null);
-      if (conversationId === target.id) {
-        resetToEmptyChat();
+      if (lifecycle.getSnapshot().conversationId === target.id) {
+        lifecycle.reset();
       }
     } catch (error) {
+      if (!lifecycle.owns("mutation", owner)) return;
+      if (error instanceof SessionRequired) {
+        lifecycle.changeSession("required");
+        return;
+      }
       setDeleteError(
         error instanceof Error ? error.message : "Could not delete the conversation.",
       );
     } finally {
-      setDeletePending(false);
+      if (lifecycle.owns("mutation", owner)) {
+        lifecycle.finish("mutation", owner);
+        void loadConversations(true);
+        setDeletePending(false);
+      }
     }
   }
 
-  const canSend = authed && !sending && selectedModelId !== null;
-  const sendReason = sending
-    ? "BILLY is responding…"
-    : !authed
-      ? modelsStatus === "disabled"
-        ? "Chat is unavailable in this environment."
-        : "Sign in to enable sending."
-      : selectedModelId === null
-        ? "No selectable model available."
-        : "";
+  const canSend = authed && !sending && selectedModelId !== null &&
+    chat.phase !== "history-loading" && chat.phase !== "history-failed";
+  const sendReason = chat.phase === "reconciling" ? "Checking saved history…"
+    : sending ? "BILLY is responding…"
+    : chat.phase === "history-loading" ? "Loading conversation…"
+    : chat.phase === "history-failed" ? "Reopen this conversation or start a new chat."
+    : chat.session === "disabled" ? "Chat is unavailable in this environment."
+    : chat.session === "checking" ? "Waiting for session verification."
+    : !authed ? "Sign in to enable sending."
+    : selectedModelId === null ? "No selectable model available." : "";
 
   return (
     <div className="billy-shell flex h-dvh min-w-0 overflow-hidden bg-canvas text-primary-text">
@@ -707,7 +590,7 @@ export function ChatShell() {
         conversationsSection={
           <div>
             <ConversationList
-              status={convListStatus}
+              status={sessionStatus ?? convListStatus}
               searching={searchQuery.trim() !== ""}
               conversations={visibleConversations}
               activeId={conversationId}
@@ -738,7 +621,7 @@ export function ChatShell() {
           modelPicker={
             <ModelPicker
               variant="compact"
-              status={modelsStatus}
+              status={sessionStatus ?? modelsStatus}
               models={models}
               selectedId={selectedModelId}
               errorMessage={modelsError}
@@ -771,9 +654,10 @@ export function ChatShell() {
           )}
         />
 
-        {modelsStatus === "login-required" ? (
+        {chat.session === "required" ? (
           <DevLogin
             onSuccess={() => {
+              lifecycle.changeSession("checking");
               void loadModels();
               void loadConversations();
             }}
@@ -784,10 +668,11 @@ export function ChatShell() {
           <MessageList
             messages={messages}
             status={status}
+            historyLoading={chat.phase === "history-loading"}
             error={error}
             notice={
               messagesTruncated
-                ? "Earlier messages may exist beyond this view."
+                ? "Saved history is limited. Some messages are outside this view."
                 : undefined
             }
           />

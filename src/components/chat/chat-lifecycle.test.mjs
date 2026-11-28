@@ -1,0 +1,258 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { ChatLifecycle, isSending, SessionRequired } from "./chat-lifecycle.ts";
+import { isComposerSendKey, runCompletionStream, SseParser } from "./chat-client.ts";
+
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+function harness(transport = {}) {
+  let clears = 0;
+  const lifecycle = new ChatLifecycle({
+    create: async () => "server-chat",
+    history: async () => ({ messages: [], hasMore: false }),
+    complete: async () => ({ ok: true }),
+    ...transport,
+  }, () => { clears++; });
+  const boot = lifecycle.begin("models");
+  lifecycle.acceptResourceResponse("models", boot, 200);
+  lifecycle.finish("models", boot);
+  return { lifecycle, clears: () => clears };
+}
+
+const model = "oicunt.model.test-alpha";
+const send = (lifecycle, text, refresh = () => {}) => lifecycle.send(text, model, "Test", refresh);
+const page = (content, hasMore = false) => ({ messages: [{ id: content, role: "user", content }], hasMore });
+
+test("reset aborts A; late creation and finally cannot change B", async () => {
+  const a = deferred();
+  const b = deferred();
+  const calls = [];
+  const { lifecycle } = harness({
+    create(signal) { calls.push(signal); return calls.length === 1 ? a.promise : b.promise; },
+  });
+  const first = send(lifecycle, "first");
+  lifecycle.reset();
+  const second = send(lifecycle, "second");
+  assert.equal(calls[0].aborted, true);
+  a.resolve("stale-server-id");
+  await first;
+  assert.equal(lifecycle.getSnapshot().conversationId, null);
+  assert.equal(isSending(lifecycle.getSnapshot().phase), true);
+  assert.equal(lifecycle.canSend(), false);
+  b.resolve("current-server-id");
+  await second;
+  assert.equal(lifecycle.getSnapshot().conversationId, "current-server-id");
+  assert.deepEqual(lifecycle.getSnapshot().messages.map((m) => m.content), ["second"]);
+});
+
+test("duplicate synchronous sends and stale tokens cannot modify a newer turn", async () => {
+  const first = deferred();
+  const started = deferred();
+  const next = deferred();
+  const calls = [];
+  const { lifecycle } = harness({
+    complete(input) {
+      calls.push(input);
+      if (calls.length === 1) { started.resolve(); return first.promise; }
+      return next.promise;
+    },
+  });
+  const a = send(lifecycle, "A");
+  await send(lifecycle, "duplicate");
+  await started.promise;
+  calls[0].onToken("accepted A");
+  lifecycle.reset();
+  const b = send(lifecycle, "B");
+  calls[0].onToken("late A");
+  first.resolve({ ok: true });
+  await a;
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].signal.aborted, true);
+  assert.deepEqual(lifecycle.getSnapshot().messages.map((m) => m.content), ["B"]);
+  next.resolve({ ok: true });
+  await b;
+  calls[1].onToken("after finish");
+  assert.deepEqual(lifecycle.getSnapshot().messages.map((m) => m.content), ["B"]);
+});
+
+test("history owns the transcript until ready; abandoned responses cannot overwrite a send", async () => {
+  const old = deferred(), current = deferred(), completion = deferred();
+  const { lifecycle } = harness({
+    history: (id) => id === "old" ? old.promise : current.promise,
+    complete: () => completion.promise,
+  });
+  const a = lifecycle.select("old");
+  const b = lifecycle.select("current");
+  await send(lifecycle, "too early");
+  assert.equal(lifecycle.getSnapshot().phase, "history-loading");
+  assert.equal(lifecycle.getSnapshot().messages.length, 0);
+  current.resolve(page("saved"));
+  await b;
+  const active = send(lifecycle, "optimistic");
+  old.resolve(page("stale"));
+  await a;
+  assert.deepEqual(lifecycle.getSnapshot().messages.map((m) => m.content), ["saved", "optimistic"]);
+  await lifecycle.select("blocked");
+  assert.equal(lifecycle.getSnapshot().conversationId, "current");
+  completion.resolve({ ok: true });
+  await active;
+});
+
+test("a stale history failure, including a late 401, cannot affect the selected conversation", async () => {
+  for (const error of [new Error("late body"), new SessionRequired()]) {
+    const old = deferred();
+    const { lifecycle } = harness({ history: (id) => id === "old" ? old.promise : Promise.resolve(page("new")) });
+    const a = lifecycle.select("old");
+    await lifecycle.select("new");
+    old.reject(error);
+    await a;
+    assert.equal(lifecycle.getSnapshot().session, "authenticated");
+    assert.equal(lifecycle.getSnapshot().error, null);
+    assert.equal(lifecycle.getSnapshot().conversationId, "new");
+  }
+});
+
+test("401 clears protected state, aborts every owner and rejects stale authenticated reads", async () => {
+  const completion = deferred(), started = deferred();
+  const { lifecycle, clears } = harness({ complete: (input) => { started.resolve(input); return completion.promise; } });
+  const turn = send(lifecycle, "private");
+  const input = await started.promise;
+  const list = lifecycle.begin("conversations");
+  const catalog = lifecycle.begin("models");
+  const mutation = lifecycle.begin("mutation");
+  lifecycle.acceptResourceResponse("conversations", list, 401);
+  assert.equal(clears(), 1);
+  assert.ok(input.signal.aborted && mutation.signal.aborted);
+  assert.equal(lifecycle.acceptResourceResponse("models", catalog, 200), false);
+  input.onToken("private token");
+  completion.resolve({ ok: true });
+  await turn;
+  assert.deepEqual(lifecycle.getSnapshot().messages, []);
+  assert.equal(lifecycle.getSnapshot().session, "required");
+  assert.equal(lifecycle.canSend(), false);
+  lifecycle.changeSession("checking");
+  assert.equal(lifecycle.canSend(), false);
+});
+
+test("create failure marks the draft not sent, refreshes sidebar and permits a new send", async () => {
+  let completions = 0, refreshes = 0;
+  const { lifecycle } = harness({
+    create: async () => { throw new Error("creation uncertain"); },
+    complete: async () => { completions++; return { ok: true }; },
+  });
+  await send(lifecycle, "draft", () => refreshes++);
+  assert.equal(lifecycle.getSnapshot().conversationId, null);
+  assert.equal(lifecycle.getSnapshot().messages[0].persistence, "not-sent");
+  assert.equal(lifecycle.getSnapshot().phase, "failed");
+  assert.equal(lifecycle.canSend(), true);
+  assert.deepEqual([completions, refreshes], [0, 1]);
+});
+
+test("ambiguous completion refreshes once without replay and retains partial text for incomplete history", async () => {
+  let completions = 0, histories = 0, lists = 0;
+  const { lifecycle } = harness({
+    complete: async ({ onToken }) => { completions++; onToken("Partial"); return { ok: false, code: "STREAM_INTERRUPTED", message: "Interrupted." }; },
+    history: async () => { histories++; return page("saved", true); },
+  });
+  await send(lifecycle, "input", () => lists++);
+  const snapshot = lifecycle.getSnapshot();
+  assert.equal(snapshot.phase, "interrupted");
+  assert.equal(snapshot.truncated, true);
+  assert.match(snapshot.error.message, /could not confirm/);
+  assert.deepEqual(snapshot.messages.map((m) => m.persistence), [undefined, "unconfirmed", "interrupted"]);
+  assert.equal(snapshot.messages.at(-1).isStreaming, false);
+  assert.deepEqual([completions, histories, lists], [1, 1, 1]);
+  assert.equal(lifecycle.canSend(), true);
+});
+
+test("reconciliation renders a matching saved turn once and reports history-read failure honestly", async () => {
+  for (const saved of [true, false]) {
+    const { lifecycle } = harness({
+      complete: async ({ onToken }) => { onToken("Partial"); return { ok: false, code: "STREAM_FAILED", message: "Interrupted." }; },
+      history: async () => {
+        if (!saved) throw new Error("offline");
+        return { hasMore: false, messages: [
+          { id: "user-server", role: "user", content: "input" },
+          { id: "reply-server", role: "assistant", content: "Partial plus remaining text" },
+        ] };
+      },
+    });
+    await send(lifecycle, "input");
+    const state = lifecycle.getSnapshot();
+    assert.equal(state.messages.length, 2);
+    assert.equal(state.messages[1].persistence, saved ? undefined : "interrupted");
+    assert.match(state.error.message, saved ? /refreshed/ : /could not refresh/);
+  }
+});
+
+test("unmount cleanup aborts owned work and allows fresh setup after Strict Mode cleanup", async () => {
+  const history = deferred();
+  let signal;
+  const { lifecycle } = harness({ history: (_, value) => { signal = value; return history.promise; } });
+  const old = lifecycle.select("old");
+  lifecycle.dispose();
+  const next = lifecycle.begin("models");
+  assert.equal(signal.aborted, true);
+  history.resolve(page("stale"));
+  await old;
+  assert.deepEqual(lifecycle.getSnapshot().messages, []);
+  assert.ok(lifecycle.owns("models", next));
+});
+
+test("IME composition and Shift+Enter do not submit", () => {
+  assert.equal(isComposerSendKey({ key: "Enter", shiftKey: false, isComposing: true }), false);
+  assert.equal(isComposerSendKey({ key: "Enter", shiftKey: true, isComposing: false }), false);
+  assert.equal(isComposerSendKey({ key: "Enter", shiftKey: false, isComposing: false }), true);
+});
+
+test("SSE finish releases and cancels an open reader; abort releases a pending read", async () => {
+  const finish = 'event: finish\ndata: {"finishReason":"stop","usage":{"promptTokens":1,"completionTokens":1,"totalTokens":2}}\n\n';
+  for (const terminal of [true, false]) {
+    const controller = new AbortController();
+    const pulled = deferred();
+    let cancelled = 0;
+    const stream = new ReadableStream({
+      start(wire) { if (terminal) wire.enqueue(new TextEncoder().encode(finish)); },
+      pull() { pulled.resolve(); },
+      cancel() { cancelled++; },
+    });
+    const result = runCompletionStream({
+      fetchFn: async () => new Response(stream),
+      body: { conversationId: "id", model, message: "test" },
+      signal: controller.signal,
+      onToken: () => assert.fail("unexpected token"),
+    });
+    if (!terminal) { await pulled.promise; controller.abort(); }
+    const outcome = await result;
+    assert.equal(outcome.ok, terminal);
+    assert.equal(cancelled, 1);
+    assert.equal(stream.locked, false);
+  }
+});
+
+test("a completion 401 invalidates the session without waiting for its error body", async () => {
+  let cancelled = false;
+  const { lifecycle } = harness({
+    complete: (input) => runCompletionStream({
+      ...input,
+      fetchFn: async () => new Response(new ReadableStream({
+        cancel() { cancelled = true; },
+      }), { status: 401 }),
+    }),
+  });
+  await send(lifecycle, "expired");
+  assert.equal(lifecycle.getSnapshot().session, "required");
+  assert.deepEqual(lifecycle.getSnapshot().messages, []);
+  assert.equal(cancelled, true);
+});
+
+test("SSE parses CRLF even when a chunk splits a carriage return from its line feed", () => {
+  const parser = new SseParser();
+  assert.deepEqual(parser.push("event: token\r"), []);
+  assert.deepEqual(parser.push('\ndata: {"delta":"ok"}\r\n\r'), []);
+  assert.deepEqual(parser.push("\n"), [{ event: "token", delta: "ok" }]);
+});

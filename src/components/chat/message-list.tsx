@@ -8,10 +8,11 @@ interface MessageListProps {
   readonly status: ChatStatus;
   readonly error: ChatErrorInfo | null;
   readonly notice?: string | undefined;
+  readonly historyLoading?: boolean;
 }
 
-export function MessageList({ messages, status, error, notice }: MessageListProps) {
-  if (messages.length === 0 && status === "idle" && error === null) {
+export function MessageList({ messages, status, error, notice, historyLoading }: MessageListProps) {
+  if (messages.length === 0 && status === "idle" && error === null && !historyLoading && !notice) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
         <p className="text-xs font-bold tracking-[0.25em] text-muted uppercase">
@@ -42,6 +43,7 @@ export function MessageList({ messages, status, error, notice }: MessageListProp
           <MessageBubble key={message.id} message={message} />
         ))}
         {status === "loading" ? <TypingIndicator /> : null}
+        {historyLoading ? <p role="status" className="text-sm text-muted">Loading conversation…</p> : null}
         {error !== null ? <ChatError error={error} /> : null}
       </div>
     </div>

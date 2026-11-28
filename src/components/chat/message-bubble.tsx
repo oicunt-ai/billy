@@ -6,6 +6,13 @@ interface MessageBubbleProps {
   readonly message: ChatMessage;
 }
 
+const persistenceLabels = {
+  pending: "Pending",
+  "not-sent": "Not sent",
+  unconfirmed: "Save status unknown",
+  interrupted: "Interrupted · save status unknown",
+};
+
 export function StreamingContent({ message }: MessageBubbleProps) {
   return (
     <span className="whitespace-pre-wrap break-words">
@@ -55,6 +62,7 @@ function AssistantHeader({ message }: MessageBubbleProps) {
 }
 
 export function MessageBubble({ message }: MessageBubbleProps) {
+  const label = message.persistence && persistenceLabels[message.persistence];
   if (message.role === "user") {
     return (
       <div className="flex flex-col items-end">
@@ -65,6 +73,7 @@ export function MessageBubble({ message }: MessageBubbleProps) {
           <span className="sr-only">You said: </span>
           <StreamingContent message={message} />
         </div>
+        {label ? <p className="mt-1 text-xs text-muted">{label}</p> : null}
         {message.timestamp !== undefined && message.timestamp !== "" ? (
           <span className="mt-1.5 pr-1 text-[11px] text-muted">
             {message.timestamp}
@@ -93,6 +102,7 @@ export function MessageBubble({ message }: MessageBubbleProps) {
       >
         <span className="sr-only">BILLY said: </span>
         <AssistantHeader message={message} />
+        {label ? <p className="mb-1 text-xs text-muted">{label}</p> : null}
         {message.isStreaming === true ? (
           <StreamingContent message={message} />
         ) : (
