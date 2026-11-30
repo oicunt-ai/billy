@@ -39,9 +39,15 @@ The callback independently validates the access JWT against pinned JWKS, matches
 
 Streams recheck every 15 seconds after the previous check completes. Identity fetches have a three-second deadline and bounded bodies. The expected detection window is the polling interval plus one bounded verification pass, subject to scheduling and infrastructure delays. Local expiry independently aborts the stream. A failed check stops forwarding and signals upstream cancellation. A streaming cancellation cannot establish provider termination or rollback. At four checks per minute per continuously active stream, benchmark deployed concurrency and keep headroom for interactive traffic within Identity's configured rate limits.
 
-When the token expires, use the top-level sign-in link to run another code flow. The existing Accounts cookie may satisfy reauthorization. The BFF requests no refresh grant and does not replay any completion or mutation. This phase stores no unsent draft across navigation. A future draft mechanism needs confirmed account binding before restoring text.
+When the token expires, BILLY replaces the chat with a reauthorization view and a user-controlled top-level sign-in action. The existing Accounts cookie may satisfy reauthorization without a password prompt. The BFF requests no refresh grant and does not replay any completion or mutation. An unsent composer draft may be stored in tab-scoped `sessionStorage` for up to ten minutes, bound to a server-issued opaque HMAC reference derived from the verified account and personal tenant. It is consumed once only after a successful session check for the same account, and discarded on mismatch, expiry, logout, malformed data or account change. This storage contains only composer text; it never contains protected history or credentials. Because browser storage is accessible to same-origin script and browser extensions, deployments must continue to enforce the documented CSP and XSS protections. If storage is unavailable, the draft remains in memory and is lost on navigation.
 
-Product sign-out revokes the local row and clears its cookie, while the Accounts session remains active. A same-origin browser POST to `/api/auth/sign-out-all` revokes locally and navigates to the provider's end-session URL. The callback requires the browser-bound logout state and registered destination, and confirms that the original access token has become inactive before it expires. Missing or failed confirmation stays unconfirmed. When the BILLY session has expired and its cookie is gone, use the Accounts session to sign in again before starting RP logout. The Gateway can still accept an otherwise valid offline access token for up to 315 seconds from issuance.
+Product sign-out revokes the local row and clears its cookie, while the Accounts session remains active. A same-origin browser POST to `/api/auth/sign-out-all` revokes locally and navigates to the provider's end-session URL. The callback requires the browser-bound logout state and registered destination, and confirms that the original access token has become inactive before it expires. Missing or failed confirmation is shown as unconfirmed; BILLY does not claim central sign-out succeeded. A successful confirmation returns a sanitized status in the BILLY redirect. When the BILLY session has expired and its cookie is gone, use the Accounts session to sign in again before starting RP logout. The Gateway can still accept an otherwise valid offline access token for up to 315 seconds from issuance.
+
+## Accounts user experience
+
+The Identity profile replaces the development secret form with a branded BILLY sign-in entry that directs the browser to the existing OICUNT Accounts authorization endpoint. BILLY never collects the account password. Expired sessions offer explicit reauthorization; access denial, authorization failure, temporary Accounts outages, product-local sign-out and confirmed or unconfirmed centralized sign-out have distinct user-facing explanations. Temporary identity-check outages lock protected UI but are not reported as confirmed logout; retry rechecks the existing server-side session. The account menu displays only the verified session's optional display name and an avatar initial when a name exists. It does not invent an email or profile field. The session API exposes a BILLY-specific pseudonymous account reference, not the underlying subject or tenant IDs.
+
+Both logout actions are available under Account settings. BILLY-local logout clears the product session and keeps OICUNT Accounts signed in. Central logout uses the existing RP-initiated endpoint and reports success only after the existing callback confirms it. Session changes within BILLY are broadcast between same-origin tabs so visible protected state and drafts are cleared together. A browser page restored from back-forward cache is locked and revalidated before protected content is shown.
 
 ## Verification
 
@@ -69,3 +75,65 @@ Recorded results:
 - `PASS local logout preserves the Accounts session and centralized logout revokes it`
 
 The harness observed Identity introspection on protected requests and stream polls, confirmed that central invalidation produced 401 while the local session row still existed, and verified that the Gateway presented a separate HS256 internal token carrying the account's user and tenant. This proves the isolated BILLY/Identity/Gateway/PostgreSQL integration path. It does not prove deployed TLS cookie attributes, ingress or proxy behavior, real provider termination or usage rollback after cancellation, downstream resource-ownership enforcement, or concurrency under production load. Those remain deployment verification items. Existing release-hardening findings remain in [the release review](release-readiness.md).
+
+### Phase 06D.2 runtime verification (2026-11-30)
+
+The operator-provided [06D.2 verification report](../../06D2-VERIFICATION-REPORT.md) records a real browser run of BILLY, OICUNT Identity and the production-profile Gateway against a disposable PostgreSQL 16 container. The run used synthetic, email-verified accounts, an isolated HTTPS mail sink, explicit loopback HTTP for Identity and Gateway, 15-second access tokens to exercise reauthorization, and a mocked Orchestrator. One BILLY instance was used because only 655 MB of 7.9 GB host memory was free. This is isolated integration evidence; it does not establish deployed TLS/ingress behavior, production capacity, or real inference behavior.
+
+#### Browser scenarios
+
+| # | Scenario | Result and evidence |
+|---:|---|---|
+| 1 | BILLY sign-in entry and OICUNT Accounts sign-in | **PASS** — browser navigation from BILLY to Accounts. |
+| 2 | Authenticated home | **PASS** — callback completed and protected catalog/history loaded. |
+| 3 | Account menu and logout actions | **PASS** — verified account status and distinct BILLY/Accounts logout actions. |
+| 4 | Reauthorization after short access-token expiry | **PASS** — 15-second test token expired and the reauthorization view appeared. |
+| 5 | Reauthorization with the existing Accounts session | **PASS** — top-level flow returned to BILLY without a password prompt (approximately 100 ms in the report). |
+| 6 | Draft restoration for the same account | **PASS** — draft restored after reload for the verified matching account. |
+| 7 | Draft rejection for a different account | **PASS** — a mismatched account reference cleared the draft. |
+| 8 | Draft expiry | **PASS** — expired draft was discarded. |
+| 9 | Single-use draft restoration | **PASS** — storage was consumed; a second read returned empty. |
+| 10 | Draft cleanup on logout | **PASS** — local sign-out cleared the tab-scoped draft entry. |
+| 11 | BILLY-local sign-out | **PASS** — product session cookie cleared and Accounts session retained. |
+| 12 | Central OICUNT sign-out | **PASS** — RP logout and callback confirmed central session invalidation. |
+| 13 | Cross-tab sign-out invalidation | **PASS** — the second tab locked after the BroadcastChannel event. |
+| 14 | Browser back after sign-out | **PASS** — no authenticated content was restored. |
+| 15 | Stale-response protection | **PASS** — lifecycle ownership and aborted requests prevented late protected responses from restoring state. |
+| 16 | Temporary Identity outage and recovery state | **PASS** — outage was shown separately from sign-out, with retry available. |
+| 17 | Active-stream invalidation | **PARTIAL / NOT VERIFIED** — the report verified that the outage state hid the composer and prevented new completions. It does not establish that a completion stream already in progress was cancelled and stopped forwarding data after central invalidation. Carry that exact case into Phase 06E. |
+| 18 | Identity recovery | **PASS** — retry restored the session after Identity recovery. |
+| 19 | Mobile layout | **PASS at 390×844** — sign-in and open sidebar were captured. |
+| 20 | Desktop layout | **PASS** — desktop sidebar and authenticated layout were captured; exact viewport dimensions were not reported. |
+| 21 | Light appearance | **PASS** — tested on mobile and desktop. |
+| 22 | Dark appearance | **PASS** — tested on mobile and desktop. |
+| 23 | System appearance | **PASS** — preference followed `prefers-color-scheme` on mobile and desktop. |
+| 24 | Cross-tab appearance sync | **PASS** — the other tab received the local-storage appearance change. |
+
+The 320px and 768px viewport sizes were **NOT VERIFIED**. The report documents 390×844 and a desktop layout without exact dimensions; the 768px breakpoint in source is not evidence that a 768px browser viewport was tested. Both widths remain Phase 06E responsive checks.
+
+The report records 17 screenshots in `%TEMP%\shots\`; they were retained outside the repository. Synthetic account credentials are intentionally not reproduced here.
+
+#### Automated verification
+
+- **PASS** — BILLY `npm test`: 141 passed, 0 failed (32 suites).
+- **PASS** — Platform `pnpm test`: 451 passed, 0 failed (48 test files).
+- **PASS** — BILLY production build (Next.js 16.4.6 / Turbopack).
+- **PASS** — BILLY lint and typecheck.
+- **PASS** — `npm audit --omit=dev` and `npm audit`: zero reported vulnerabilities at verification time.
+- **PASS** — isolated Identity migrations and BILLY session schema setup.
+
+These are results from the reported isolated run. The audit result reflects the registry advisory data available at that time and is not a guarantee against later advisories.
+
+#### Reauthorization, draft and cleanup evidence
+
+The browser exercised repeated short-token expiry and top-level authorization-code reauthorization against the still-active Accounts session. No refresh grant was enabled. The report does not state a numeric count of expiry cycles. The flow returned to BILLY without a password prompt. The report does not describe a pending completion or mutation at expiry, so browser-level no-replay behavior is not established by that scenario; the automated lifecycle/stream regression suite remains the evidence for single-attempt behavior.
+
+Draft evidence covers same-account restoration, rejection on account-reference mismatch, expiration, single-use consumption and explicit logout cleanup. It does not imply that drafts are encrypted in browser storage; the tab-scoped `sessionStorage` privacy limitations described above still apply.
+
+The disposable `oicunt-billy-06d2-pg` container and temporary harness directory were removed. The screenshots were preserved in the temp directory. The original `oicunt-postgres-local` container remained stopped and its volume intact; the report states other existing containers and volumes were unchanged. No commit or push was made, and the Phase 06D implementation remained uncommitted.
+
+#### Phase 06E carry-forward
+
+- **NOT VERIFIED** — start an authenticated completion stream, invalidate the central session or make liveness unavailable, and prove cancellation plus no further protected bytes are forwarded. The 06D.2 outage snapshot only proves that new work was blocked; Phase 06D.1's separate stream-cancellation result does not replace this UX/invalidation scenario.
+- **NOT VERIFIED** — responsive browser checks at 320px and 768px; record actual viewport dimensions and horizontal-overflow results.
+- Keep deployment-only guarantees separate: TLS/cookie behavior behind production ingress, real email delivery, production concurrency and real inference/provider cancellation were not established by this isolated run.

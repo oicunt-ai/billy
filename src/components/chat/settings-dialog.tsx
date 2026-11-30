@@ -16,12 +16,15 @@ const sections = [
   { key: "about", label: "About", Icon: Info },
 ] as const;
 
-export function SettingsDialog({ section, session, onNavigate, onClose, onSignOut }: {
+export function SettingsDialog({ section, session, identity = false, displayName = null, onNavigate, onClose, onSignOut, onSignOutAll }: {
   section: SettingsSection | null;
   session: Session;
+  identity?: boolean;
+  displayName?: string | null;
   onNavigate: (section: SettingsSection) => void;
   onClose: () => void;
   onSignOut: () => void;
+  onSignOutAll?: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -76,17 +79,31 @@ export function SettingsDialog({ section, session, onNavigate, onClose, onSignOu
               {section === "general" ? <AppearanceControl /> : null}
               {section === "account" ? (
                 <>
-                  <h3 className="font-semibold">{isAuthenticated ? "Local Developer" : "Development session"}</h3>
-                  <p className="text-sm text-secondary-text" role={uncertain ? "alert" : "status"}>
+                  <h3 className="font-semibold">{isAuthenticated ? identity ? displayName || "OICUNT account" : "Local Developer" : identity ? "OICUNT account" : "Development session"}</h3>
+                  <p className={`text-sm text-secondary-text ${identity ? "hidden" : ""}`} role={uncertain ? "alert" : "status"}>
                     {isAuthenticated ? "Development account" : isPending ? "Signing out…" :
                       uncertain ? "BILLY could not confirm sign-out. Access is paused. Retry sign-out to continue." :
                         session === "checking" ? "Checking session…" : session === "disabled" ? "Development sign-in is unavailable." : "Signed out"}
                   </p>
-                  {isAuthenticated || isPending || uncertain ? (
+                  {identity ? <p className="text-sm text-secondary-text" role={uncertain || session === "unavailable" || session === "denied" ? "alert" : "status"}>
+                    {isAuthenticated ? "Connected to BILLY with your OICUNT account." : session === "checking" ? "Checking your OICUNT account…" :
+                      session === "unavailable" ? "OICUNT Accounts is temporarily unavailable. Your session has not been confirmed." :
+                        session === "denied" ? "This OICUNT account does not currently have BILLY access." :
+                          session === "signing-out" ? "Signing out…" : uncertain ? "Sign-out could not be confirmed. Access remains paused." : "Signed out"}
+                  </p> : null}
+                  {!identity && (isAuthenticated || isPending || uncertain) ? (
                     <button type="button" disabled={isPending} onClick={onSignOut} className="billy-control billy-danger text-sm">
                       {uncertain ? "Retry sign-out" : isPending ? "Signing out…" : "Sign out"}
                     </button>
                   ) : null}
+                  {identity && isAuthenticated ? <div className="flex flex-wrap gap-2 pt-2">
+                    <button type="button" className="billy-control text-sm" onClick={onSignOut}>Sign out of BILLY</button>
+                    {onSignOutAll ? <form action="/api/auth/sign-out-all" method="post" onSubmit={onSignOutAll}>
+                      <button type="submit" className="billy-control billy-danger text-sm">Sign out of OICUNT Accounts</button>
+                    </form> : null}
+                  </div> : null}
+                  {identity && isAuthenticated ? <p className="text-xs text-secondary-text">Signing out of BILLY keeps your OICUNT Accounts session active. Signing out of OICUNT Accounts ends both sessions.</p> : null}
+                  {identity && uncertain ? <button type="button" onClick={onSignOut} className="billy-control billy-danger text-sm">Retry BILLY sign-out</button> : null}
                 </>
               ) : null}
               {section === "shortcuts" ? (
@@ -110,7 +127,7 @@ export function SettingsDialog({ section, session, onNavigate, onClose, onSignOu
                 <>
                   <div className="flex items-center gap-3">
                     <Image src="/oi-logo.png" alt="OICUNT" width={36} height={36} className="rounded-full" />
-                    <div><h3 className="font-semibold">BILLY</h3><p className="text-xs text-secondary-text">Development build</p></div>
+                    <div><h3 className="font-semibold">BILLY</h3><p className="text-xs text-secondary-text">{identity ? "OICUNT AI account" : "Development build"}</p></div>
                   </div>
                   <p className="text-sm text-secondary-text">BILLY is an AI assistant powered by OICUNT’s provider-agnostic infrastructure.</p>
                 </>

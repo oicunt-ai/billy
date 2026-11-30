@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authProfile } from "@/lib/auth-profile";
 import { identityAuth, SessionFailure } from "@/lib/identity-auth";
+import { accountReference } from "@/lib/account-reference";
 
 type Context = { params: Promise<{ action: string }> };
 const headers = { "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer" };
@@ -16,11 +17,14 @@ function cookie(response: NextResponse, name: string, value: string, secure: boo
 }
 
 export async function GET(request: NextRequest, context: Context) {
+  let action = "";
+  let origin = "";
   try {
     if (authProfile() !== "identity") return new Response(null, { status: 404, headers });
     const auth = identityAuth();
     const { config } = auth;
-    const { action } = await context.params;
+    origin = config.origin;
+    action = (await context.params).action;
     const browser = request.cookies.get(auth.flowCookie)?.value;
     const sessionId = request.cookies.get(auth.sessionCookie)?.value;
     if (action === "sign-in") {
@@ -40,6 +44,7 @@ export async function GET(request: NextRequest, context: Context) {
     if (action === "session") {
       const session = await auth.require(sessionId);
       return NextResponse.json({ authenticated: true, displayName: session.displayName,
+        accountReference: accountReference(config.encryptionKey, session.userId, session.tenantId),
         expiresAt: session.expires }, { headers });
     }
     if (action === "signed-out") {
@@ -47,12 +52,20 @@ export async function GET(request: NextRequest, context: Context) {
       const state = params.getAll("state");
       if (state.length !== 1 || params.has("error") ||
           !(await auth.confirmLogout(state[0], browser).catch(() => false))) {
-        return failure(new SessionFailure(400, "LOGOUT_UNCONFIRMED", "Central sign-out could not be confirmed"));
+        return NextResponse.redirect(new URL("/?accountLogout=unconfirmed", config.origin), { status: 303, headers });
       }
-      return NextResponse.redirect(config.origin, { status: 303, headers });
+      return NextResponse.redirect(new URL("/?accountLogout=confirmed", config.origin), { status: 303, headers });
     }
     return new Response(null, { status: 404, headers });
   } catch (error) {
+    if (origin && (action === "callback" || action === "sign-in")) {
+      const known = error instanceof SessionFailure ? error : null;
+      const result = known?.status === 403 ? "denied" : known?.status === 503 ? "unavailable" : "failed";
+      return NextResponse.redirect(new URL("/?identityAuth=" + result, origin), { status: 303, headers });
+    }
+    if (origin && action === "signed-out") {
+      return NextResponse.redirect(new URL("/?accountLogout=unconfirmed", origin), { status: 303, headers });
+    }
     return failure(error);
   }
 }
@@ -74,7 +87,7 @@ export async function POST(request: NextRequest, context: Context) {
         response = NextResponse.redirect(flow.url, { status: 303, headers });
         cookie(response, auth.flowCookie, flow.browser, config.secure, config.transactionSeconds);
       } catch {
-        response = failure(new SessionFailure(503, "LOGOUT_UNCONFIRMED", "Central sign-out could not be confirmed"));
+        response = NextResponse.redirect(new URL("/?accountLogout=unconfirmed", config.origin), { status: 303, headers });
       }
     }
     cookie(response, auth.sessionCookie, "", config.secure, 0);

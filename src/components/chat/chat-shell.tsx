@@ -12,6 +12,9 @@ import { ChatHeader } from "./chat-header";
 import { MessageList } from "./message-list";
 import { Composer } from "./composer";
 import { DevLogin } from "./dev-login";
+import { IdentityEntry } from "./identity-entry";
+import { type IdentityNotice } from "./identity-entry-state";
+import { clearIdentityDraft, saveIdentityDraft, takeIdentityDraft } from "./identity-draft";
 import { ModelPicker, type ModelPickerStatus } from "./model-picker";
 import { ConversationList, type ConversationListStatus } from "./conversation-list";
 import { ConversationMenu } from "./conversation-menu";
@@ -330,8 +333,19 @@ export function ChatShell({ identity = false }: { identity?: boolean }) {
   const [deleteTarget, setDeleteTarget] = useState<PublicConversation | null>(null);
   const [deletePending, setDeletePending] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [identityAccount, setIdentityAccount] = useState<{ displayName: string | null; reference: string } | null>(null);
+  const [identityNotice, setIdentityNotice] = useState<IdentityNotice>(null);
+  const [composerDraft, setComposerDraft] = useState("");
+  const accountReferenceRef = useRef<string | null>(null);
+  const draftRestoredFor = useRef<string | null>(null);
+  const identityCheckRef = useRef<AbortController | null>(null);
+  const authChannelRef = useRef<BroadcastChannel | null>(null);
+  const everAuthenticated = useRef(false);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const [lifecycle] = useState(() => new ChatLifecycle(chatTransport, () => {
+    setIdentityAccount(null);
+    accountReferenceRef.current = null;
+    setComposerDraft("");
     setModels([]);
     setModelsStatus("loading");
     setModelsError(undefined);
@@ -508,12 +522,120 @@ export function ChatShell({ identity = false }: { identity?: boolean }) {
     setConvPageError(undefined);
   }
 
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    void loadModels();
-    void loadConversations();
-    return lifecycle.dispose;
+  const checkIdentitySession = useCallback(async (loadData = true) => {
+    identityCheckRef.current?.abort();
+    const controller = new AbortController();
+    identityCheckRef.current = controller;
+    try {
+      const response = await fetch("/api/auth/session", { cache: "no-store", headers: { Accept: "application/json" },
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]) });
+      if (controller.signal.aborted) return;
+      if (response.status === 401) { setIdentityAccount(null); accountReferenceRef.current = null; lifecycle.changeSession("required"); return; }
+      if (response.status === 403) { setIdentityAccount(null); accountReferenceRef.current = null; lifecycle.changeSession("denied"); return; }
+      if (!response.ok) { setIdentityAccount(null); accountReferenceRef.current = null; lifecycle.changeSession("unavailable"); return; }
+      const body: unknown = await response.json();
+      if (controller.signal.aborted) return;
+      if (!body || typeof body !== "object" || (body as Record<string, unknown>).authenticated !== true ||
+          typeof (body as Record<string, unknown>).accountReference !== "string" ||
+          !/^[A-Za-z0-9_-]{40,50}$/.test((body as Record<string, unknown>).accountReference as string) ||
+          !Number.isSafeInteger((body as Record<string, unknown>).expiresAt)) {
+        setIdentityAccount(null); accountReferenceRef.current = null; lifecycle.changeSession("unavailable"); return;
+      }
+      const reference = (body as Record<string, unknown>).accountReference as string;
+      if (accountReferenceRef.current && accountReferenceRef.current !== reference) {
+        authChannelRef.current?.postMessage("signed-out");
+        lifecycle.changeSession("checking");
+      }
+      everAuthenticated.current = true;
+      const displayName = typeof (body as Record<string, unknown>).displayName === "string" &&
+        ((body as Record<string, unknown>).displayName as string).length <= 128 ? (body as Record<string, unknown>).displayName as string : null;
+      setIdentityAccount({ displayName, reference });
+      accountReferenceRef.current = reference;
+      setIdentityNotice(null);
+      if (draftRestoredFor.current !== reference) {
+        try { setComposerDraft(takeIdentityDraft(window.sessionStorage, reference)); } catch { setComposerDraft(""); }
+        draftRestoredFor.current = reference;
+      }
+      lifecycle.markAuthenticated();
+      if (loadData) { void loadModels(); void loadConversations(); }
+    } catch {
+      if (controller.signal.aborted) return;
+      setIdentityAccount(null);
+      accountReferenceRef.current = null;
+      lifecycle.changeSession("unavailable");
+    } finally {
+      if (identityCheckRef.current === controller) identityCheckRef.current = null;
+    }
   }, [lifecycle, loadModels, loadConversations]);
+
+  useEffect(() => {
+    if (!identity) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      void loadModels();
+      void loadConversations();
+      return lifecycle.dispose;
+    }
+    const onPageHide = () => {
+      identityCheckRef.current?.abort();
+      identityCheckRef.current = null;
+      accountReferenceRef.current = null;
+      draftRestoredFor.current = null;
+      lifecycle.changeSession("checking");
+    };
+    const onPageShow = (event: PageTransitionEvent) => { if (event.persisted) void checkIdentitySession(true); };
+    const onVisibilityChange = () => {
+      const snapshot = lifecycle.getSnapshot();
+      if (!document.hidden && snapshot.session === "authenticated" && !isSending(snapshot.phase)) {
+        lifecycle.beginSessionCheck();
+        void checkIdentitySession(true);
+      }
+    };
+    let channel: BroadcastChannel | null = null;
+    try { if (typeof BroadcastChannel !== "undefined") channel = new BroadcastChannel("billy-auth-state-v1"); } catch { /* cross-tab messaging is optional */ }
+    authChannelRef.current = channel;
+    const onCrossTabSignOut = (event: MessageEvent) => {
+      if (event.data !== "signed-out") return;
+      everAuthenticated.current = false;
+      draftRestoredFor.current = null;
+      try { clearIdentityDraft(window.sessionStorage); } catch { /* storage may be disabled */ }
+      lifecycle.changeSession("required");
+    };
+    channel?.addEventListener("message", onCrossTabSignOut);
+    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("pageshow", onPageShow);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    void checkIdentitySession(true);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("pageshow", onPageShow);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      channel?.removeEventListener("message", onCrossTabSignOut);
+      channel?.close();
+      if (authChannelRef.current === channel) authChannelRef.current = null;
+      identityCheckRef.current?.abort();
+      identityCheckRef.current = null;
+      lifecycle.dispose();
+    };
+  }, [identity, lifecycle, loadModels, loadConversations, checkIdentitySession]);
+
+  useEffect(() => {
+    if (!identity) return;
+    const params = new URLSearchParams(window.location.search);
+    const authResult = params.get("identityAuth");
+    const logoutResult = params.get("accountLogout");
+    // The notice is derived from a one-time, same-origin redirect result.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (authResult === "denied") setIdentityNotice("authorization-denied");
+    else if (authResult === "unavailable") setIdentityNotice("authorization-unavailable");
+    else if (authResult === "failed") setIdentityNotice("authorization-failed");
+    else if (logoutResult === "confirmed") setIdentityNotice("signed-out");
+    else if (logoutResult === "unconfirmed") setIdentityNotice("sign-out-unconfirmed");
+    if (authResult || logoutResult) {
+      params.delete("identityAuth"); params.delete("accountLogout");
+      const query = params.toString();
+      history.replaceState(history.state, "", window.location.pathname + (query ? "?" + query : "") + window.location.hash);
+    }
+  }, [identity]);
 
   function handleSelectConversation(id: string) {
     if (isSending(lifecycle.getSnapshot().phase) || lifecycle.getSnapshot().session !== "authenticated") return;
@@ -535,7 +657,31 @@ export function ChatShell({ identity = false }: { identity?: boolean }) {
   }
 
   function handleSignOut() {
-    void lifecycle.signOut((signal) => revokeProductSession(signal, identity));
+    everAuthenticated.current = false;
+    if (identity) {
+      try { clearIdentityDraft(window.sessionStorage); } catch { /* storage may be disabled */ }
+    }
+    void lifecycle.signOut(async (signal) => {
+      await revokeProductSession(signal, identity);
+      if (identity) {
+        authChannelRef.current?.postMessage("signed-out");
+        setIdentityNotice("product-signed-out");
+      }
+    });
+  }
+
+  function handleCentralSignOut() {
+    everAuthenticated.current = false;
+    try { clearIdentityDraft(window.sessionStorage); } catch { /* storage may be disabled */ }
+    authChannelRef.current?.postMessage("signed-out");
+    accountReferenceRef.current = null;
+    lifecycle.changeSession("signing-out");
+  }
+
+  function handleDraftChange(value: string) {
+    setComposerDraft(value);
+    if (!identity) return;
+    try { saveIdentityDraft(window.sessionStorage, accountReferenceRef.current, value); } catch { /* drafts remain in memory */ }
   }
 
   function openSettings(section: SettingsSection, signOut = false) {
@@ -769,7 +915,7 @@ export function ChatShell({ identity = false }: { identity?: boolean }) {
         historyNavRef={sidebar.historyNavRef}
         onExpand={sidebar.expand}
         mobileSearchRef={sidebar.mobileSearchRef}
-        renderAccount={(rail) => <AccountMenu session={chat.session} rail={rail} onOpen={openSettings} />}
+        renderAccount={(rail) => <AccountMenu session={chat.session} identity={identity} displayName={identityAccount?.displayName ?? null} rail={rail} onOpen={openSettings} />}
         onCloseMobile={closeMobileDrawer}
         onNewChat={handleNewChat}
         searchQuery={searchQuery}
@@ -847,7 +993,7 @@ export function ChatShell({ identity = false }: { identity?: boolean }) {
           )}
         />
 
-        {chat.session === "required" ? (
+        {!identity && chat.session === "required" ? (
           <DevLogin
             onSuccess={() => {
               lifecycle.changeSession("checking");
@@ -869,6 +1015,12 @@ export function ChatShell({ identity = false }: { identity?: boolean }) {
         ) : null}
 
         <main id="billy-chat" tabIndex={-1} className="billy-focus flex min-h-0 min-w-0 flex-1 flex-col">
+          {identity && chat.session !== "authenticated" ? <IdentityEntry
+            status={chat.session === "disabled" ? "unavailable" : chat.session}
+            notice={identityNotice}
+            reauthorization={everAuthenticated.current && chat.session === "required"}
+            onRetry={() => { setIdentityNotice(null); void checkIdentitySession(true); }}
+          /> : <>
           {welcome ? null : (
             <MessageList
               messages={messages}
@@ -893,12 +1045,16 @@ export function ChatShell({ identity = false }: { identity?: boolean }) {
             onSend={handleSend}
             onStop={canStopGeneration(chat.phase) ? () => { void lifecycle.stop(); } : undefined}
             clearSignal={clearSignal}
+            draft={identity ? composerDraft : undefined}
+            onDraftChange={identity ? handleDraftChange : undefined}
           />
+          </>}
         </main>
       </div>
 
-      <SettingsDialog section={settingsSection} session={chat.session} onNavigate={setSettingsSection}
-        onClose={closeSettings} onSignOut={handleSignOut} />
+      <SettingsDialog section={settingsSection} session={chat.session} identity={identity}
+        displayName={identityAccount?.displayName ?? null} onNavigate={setSettingsSection}
+        onClose={closeSettings} onSignOut={handleSignOut} onSignOutAll={identity ? handleCentralSignOut : undefined} />
 
       <RenameDialog
         open={renameTarget !== null}

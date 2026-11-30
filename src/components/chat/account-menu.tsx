@@ -5,16 +5,24 @@ import type { SettingsSection } from "./settings-dialog";
 
 const icon = { size: 16, strokeWidth: 1.75, "aria-hidden": true } as const;
 
-export function AccountMenu({ session, rail, onOpen }: {
+function initials(name: string | null) {
+  if (!name?.trim()) return null;
+  return name.trim().split(/\s+/).slice(0, 2).map((part) => Array.from(part)[0] ?? "").join("").toLocaleUpperCase();
+}
+
+export function AccountMenu({ session, rail, identity = false, displayName = null, onOpen }: {
   session: Session;
   rail?: boolean;
+  identity?: boolean;
+  displayName?: string | null;
   onOpen: (section: SettingsSection, signOut?: boolean) => void;
 }) {
   const authenticated = session === "authenticated";
-  const accountName = authenticated ? "Local Developer" : "Account";
-  const accountStatus = authenticated ? "Development account" : session === "signing-out" ? "Signing out…" :
-    session === "logout-unconfirmed" ? "Sign-out unconfirmed" :
-      session === "checking" ? "Checking session…" : "Signed out";
+  const accountName = identity ? displayName || "OICUNT account" : authenticated ? "Local Developer" : "Account";
+  const accountStatus = authenticated ? identity ? "OICUNT account" : "Development account" : session === "signing-out" ? "Signing out…" :
+    session === "logout-unconfirmed" ? "Sign-out unconfirmed" : session === "checking" ? "Checking session…" :
+      session === "unavailable" ? "Account service unavailable" : session === "denied" ? "BILLY access unavailable" : "Signed out";
+  const avatar = initials(identity ? displayName : null);
   const items = [
     { key: "general", label: "Settings", icon: <Settings2 {...icon} />, onSelect: () => onOpen("general") },
     { key: "shortcuts", label: "Keyboard shortcuts", icon: <Keyboard {...icon} />, onSelect: () => onOpen("shortcuts") },
@@ -30,8 +38,8 @@ export function AccountMenu({ session, rail, onOpen }: {
         : "billy-nav-button flex w-full items-center gap-2 px-2 py-2 text-left"}
       triggerContent={
         <>
-          <span className="inline-grid size-8 shrink-0 place-items-center rounded-full bg-[var(--billy-hover)] text-secondary-text">
-            <CircleUserRound {...icon} size={19} />
+          <span aria-hidden="true" className="inline-grid size-8 shrink-0 place-items-center rounded-full bg-[var(--billy-hover)] text-secondary-text">
+            {avatar ?? <CircleUserRound {...icon} size={19} />}
           </span>
           {!rail ? (
             <>
@@ -45,7 +53,7 @@ export function AccountMenu({ session, rail, onOpen }: {
         </>
       }
       items={authenticated || session === "logout-unconfirmed" ? [...items, {
-        key: "signout", label: authenticated ? "Sign out" : "Retry sign-out",
+        key: "signout", label: authenticated ? identity ? "Sign out of BILLY" : "Sign out" : identity ? "Retry BILLY sign-out" : "Retry sign-out",
         destructive: true, icon: <LogOut {...icon} />, onSelect: () => onOpen("account", true),
       }] : items}
     />

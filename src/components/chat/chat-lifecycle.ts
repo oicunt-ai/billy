@@ -2,7 +2,7 @@ import type { CompletionOutcome, RunCompletionInput } from "./chat-client.ts";
 import type { ChatErrorInfo, ChatMessage } from "./types.ts";
 import { deriveConversationTitle } from "./conversation-title.ts";
 
-export type Session = "checking" | "authenticated" | "required" | "disabled" | "signing-out" | "logout-unconfirmed";
+export type Session = "checking" | "authenticated" | "required" | "denied" | "unavailable" | "disabled" | "signing-out" | "logout-unconfirmed";
 type Phase = "idle" | "history-loading" | "history-failed" | "preparing" | "waiting" |
   "streaming" | "completed" | "reconciling" | "interrupted" | "failed";
 type RequestKey = "transcript" | "older" | "models" | "conversations" | "mutation" | "logout";
@@ -140,6 +140,16 @@ export class ChatLifecycle {
       this.update({ session: "authenticated" });
     }
     return true;
+  }
+
+  markAuthenticated() {
+    if (this.state.session === "checking" || this.state.session === "unavailable" || this.state.session === "denied") {
+      this.update({ session: "authenticated" });
+    }
+  }
+
+  beginSessionCheck() {
+    if (this.state.session === "authenticated") this.update({ session: "checking" });
   }
 
   canReadProtected() {

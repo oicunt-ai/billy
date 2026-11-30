@@ -12,16 +12,18 @@ interface ComposerProps {
   onSend?: (text: string) => void;
   onStop?: (() => void) | undefined;
   clearSignal?: number;
+  draft?: string;
+  onDraftChange?: (draft: string) => void;
   welcome?: boolean;
   modelControl?: ReactNode;
 }
 
 const suggestionIcons = [Code2, Lightbulb, BookOpen] as const;
 
-export function Composer({ disabled, disabledReason, onSend, onStop, clearSignal = 0, welcome = false, modelControl }: ComposerProps) {
+export function Composer({ disabled, disabledReason, onSend, onStop, clearSignal = 0, draft: controlledDraft, onDraftChange, welcome = false, modelControl }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [entry, setEntry] = useState({ draft: "", generation: clearSignal });
-  const draft = entry.generation === clearSignal ? entry.draft : "";
+  const draft = controlledDraft ?? (entry.generation === clearSignal ? entry.draft : "");
   const helpId = useId();
   const atLimit = draft.length >= MAX_MESSAGE_LENGTH;
   const canSend = !disabled && onSend !== undefined && validDraft(draft);
@@ -59,7 +61,7 @@ export function Composer({ disabled, disabledReason, onSend, onStop, clearSignal
           onSubmit={(event) => { event.preventDefault(); submit(); }}>
           <label htmlFor={helpId + "-input"} className="sr-only">Message BILLY</label>
           <textarea id={helpId + "-input"} ref={textareaRef} rows={1} maxLength={MAX_MESSAGE_LENGTH}
-            value={draft} onChange={(event) => setEntry({ draft: event.target.value, generation: clearSignal })}
+            value={draft} onChange={(event) => { setEntry({ draft: event.target.value, generation: clearSignal }); onDraftChange?.(event.target.value); }}
             aria-describedby={helpId} placeholder="Ask BILLY anything"
             className="min-h-8 w-full resize-none overflow-y-auto bg-transparent px-2 py-1 text-base leading-6 outline-none placeholder:text-secondary-text"
             onKeyDown={(event) => {
@@ -89,7 +91,9 @@ export function Composer({ disabled, disabledReason, onSend, onStop, clearSignal
               return (
                 <button key={label} type="button" className="billy-nav-button inline-flex items-center gap-2 border border-divider px-3 py-2 text-sm text-secondary-text"
                   onClick={() => {
-                    setEntry({ draft: suggestedDraft(draft, prompt), generation: clearSignal });
+                    const next = suggestedDraft(draft, prompt);
+                    setEntry({ draft: next, generation: clearSignal });
+                    onDraftChange?.(next);
                     textareaRef.current?.focus();
                   }}>
                   <Icon size={15} strokeWidth={1.75} aria-hidden="true" />{label}

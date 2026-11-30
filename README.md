@@ -96,10 +96,27 @@ in-memory only, and die with the server. All cookie-authenticated
 mutations additionally require a matching loopback `Origin` header.
 The Gateway JWT never reaches the browser.
 
-**Production will use a real identity provider instead of all of this:**
-no access secret, no issuer, no opaque dev sessions. The dev mechanism
-is disabled outside explicit local development (BFF routes return 404)
-and refuses `NODE_ENV=production`.
+Production and staging use the centralized OICUNT Accounts OIDC profile,
+not the development secret or issuer. The development mechanism is
+disabled outside explicit local development (BFF routes return 404) and
+refuses `NODE_ENV=production`. See
+[BILLY production authentication](docs/identity-authentication.md) for
+deployment configuration, durable sessions, reauthorization and logout.
+
+### Phase 06D.2 authentication UX verification
+
+On 2026-11-30, the OICUNT Accounts sign-in, account menu, repeated
+password-free reauthorization, account-bound composer drafts, both logout
+paths, cross-tab invalidation, browser-back behavior, temporary Identity
+outage recovery and Light/Dark/System appearances were exercised in an
+isolated local Identity, Gateway, PostgreSQL and BILLY environment using
+synthetic accounts. The Orchestrator was mocked. The report records 24
+browser scenarios, 17 screenshots, 141 passing BILLY tests, 451 passing
+Platform tests, a passing production build and zero findings from both npm
+audits. This is isolated runtime evidence, not a production deployment or
+load-test guarantee. The exact active-stream cancellation case and 320px
+and 768px viewport checks remain open for Phase 06E. Full scenario results
+and cleanup evidence are in [the authentication verification record](docs/identity-authentication.md#phase-06d2-runtime-verification-2026-11-30).
 
 ## Development BFF (dev only, same-origin)
 

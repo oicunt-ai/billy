@@ -202,6 +202,29 @@ function harness(transport = {}) {
   return { lifecycle, clears: () => clears };
 }
 
+test("temporary Identity outage stays distinct from confirmed sign-out and can recover", () => {
+  const { lifecycle } = harness();
+  lifecycle.changeSession("unavailable");
+  assert.equal(lifecycle.getSnapshot().session, "unavailable");
+  assert.equal(lifecycle.canReadProtected(), false);
+  lifecycle.markAuthenticated();
+  assert.equal(lifecycle.getSnapshot().session, "authenticated");
+  lifecycle.changeSession("required");
+  assert.equal(lifecycle.getSnapshot().session, "required");
+  lifecycle.changeSession("denied");
+  lifecycle.markAuthenticated();
+  assert.equal(lifecycle.getSnapshot().session, "authenticated");
+});
+
+test("session revalidation hides protected state until confirmation without clearing a live session", () => {
+  const { lifecycle } = harness();
+  lifecycle.beginSessionCheck();
+  assert.equal(lifecycle.getSnapshot().session, "checking");
+  assert.equal(lifecycle.getSnapshot().clearSignal, 0);
+  lifecycle.markAuthenticated();
+  assert.equal(lifecycle.getSnapshot().session, "authenticated");
+});
+
 const model = "oicunt.model.test-alpha";
 const send = (lifecycle, text, refresh = () => {}) => lifecycle.send(text, model, "Test", refresh);
 const page = (content, hasMore = false) => ({ messages: [{ id: content, role: "user", content }], hasMore });
