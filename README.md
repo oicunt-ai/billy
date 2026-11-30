@@ -6,7 +6,7 @@ application — Platform and AI Platform live in their own repositories and
 are consumed over their public HTTP APIs.
 
 What BILLY implements: responsive chat UI with streaming assistant
-replies, development-only browser authentication, an authenticated
+replies, OICUNT Accounts authentication plus a local development profile, an authenticated
 same-origin backend-for-frontend (model catalog, conversation creation,
 streaming completions, conversation history), multi-turn Memory
 continuity, and reload persistence for saved conversations.
@@ -178,3 +178,8 @@ public/                         # static assets
 - Tailwind CSS
 - ESLint (`eslint-config-next`)
 - npm
+# Production authentication
+
+See [BILLY production authentication](docs/identity-authentication.md) for the OICUNT Identity profile, database migration, and release verification.
+
+Phase 06D.1 runtime verification (2026-11-30) exercised the real OIDC flow, two BILLY replicas sharing encrypted sessions, per-account Gateway forwarding, expiry and passwordless reauthorization, local and centralized logout, cross-replica revocation, and active-stream cancellation against disposable PostgreSQL with mocked downstream inference.

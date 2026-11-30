@@ -284,9 +284,9 @@ const chatTransport = {
     signal: AbortSignal.any([...(input.signal ? [input.signal] : []), AbortSignal.timeout(125_000)]),
   }),
 };
-async function revokeDevSession(signal: AbortSignal) {
-  const response = await fetch("/api/dev-session", {
-    method: "DELETE",
+async function revokeProductSession(signal: AbortSignal, identity: boolean) {
+  const response = await fetch(identity ? "/api/auth/sign-out" : "/api/dev-session", {
+    method: identity ? "POST" : "DELETE",
     signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
   });
   // The endpoint returns 401 when there is already no valid session to revoke.
@@ -298,7 +298,7 @@ async function revokeDevSession(signal: AbortSignal) {
   }
 }
 
-export function ChatShell() {
+export function ChatShell({ identity = false }: { identity?: boolean }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
   const settingsOpener = useRef<HTMLElement | null>(null);
@@ -535,7 +535,7 @@ export function ChatShell() {
   }
 
   function handleSignOut() {
-    void lifecycle.signOut(revokeDevSession);
+    void lifecycle.signOut((signal) => revokeProductSession(signal, identity));
   }
 
   function openSettings(section: SettingsSection, signOut = false) {

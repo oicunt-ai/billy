@@ -1,6 +1,6 @@
+import { requireBffSession } from "@/lib/bff-session";
 import { invalidRequestBody, readJsonObject } from "@/lib/request-body";
 import { NextResponse, type NextRequest } from "next/server";
-import { authorizeMutation } from "@/lib/dev-auth";
 import {
   GatewayModelsError,
   deleteConversation,
@@ -8,21 +8,6 @@ import {
 } from "@/lib/gateway-chat";
 
 type RouteContext = { params: Promise<{ id: string }> };
-
-function mutationDenied(req: NextRequest): NextResponse | null {
-  const auth = authorizeMutation({
-    headers: req.headers,
-    url: req.url,
-    cookieHeader: req.headers.get("cookie"),
-  });
-  if (auth.ok) {
-    return null;
-  }
-  return NextResponse.json(
-    { error: { code: auth.code, message: auth.message } },
-    { status: auth.status },
-  );
-}
 
 function errorResponse(error: unknown): NextResponse {
   if (error instanceof GatewayModelsError) {
@@ -38,14 +23,12 @@ function errorResponse(error: unknown): NextResponse {
 }
 
 /**
- * Rename and/or pin one conversation (development session required).
+ * Rename and/or pin one conversation (authenticated session required).
  * Pin state is authoritative upstream, never browser-local.
  */
 export async function PATCH(req: NextRequest, { params }: RouteContext) {
-  const denied = mutationDenied(req);
-  if (denied) {
-    return denied;
-  }
+  const auth = await requireBffSession(req);
+  if (auth instanceof NextResponse) return auth;
   const { id } = await params;
   let body: Record<string, unknown>;
   try {
@@ -56,6 +39,7 @@ export async function PATCH(req: NextRequest, { params }: RouteContext) {
   const record = body;
   try {
     const conversation = await updateConversation({
+      ...auth.gateway,
       conversationId: id,
       title: record["title"],
       pinned: record["pinned"],
@@ -70,18 +54,16 @@ export async function PATCH(req: NextRequest, { params }: RouteContext) {
 }
 
 /**
- * Delete one conversation (development session required). The Gateway
+ * Delete one conversation (authenticated session required). The Gateway
  * soft-deletes it upstream: it leaves the user's history but stays
  * recoverable, and BILLY never claims success before the server confirms.
  */
 export async function DELETE(req: NextRequest, { params }: RouteContext) {
-  const denied = mutationDenied(req);
-  if (denied) {
-    return denied;
-  }
+  const auth = await requireBffSession(req);
+  if (auth instanceof NextResponse) return auth;
   const { id } = await params;
   try {
-    const result = await deleteConversation({ conversationId: id });
+    const result = await deleteConversation({ ...auth.gateway, conversationId: id });
     return NextResponse.json(result, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return errorResponse(error);

@@ -1,22 +1,18 @@
-import { NextResponse } from "next/server";
-import { requireDevSession } from "@/lib/bff-session";
+import { requireBffSession } from "@/lib/bff-session";
+import { NextResponse, type NextRequest } from "next/server";
 import { GatewayModelsError, fetchModelCatalog } from "@/lib/gateway-models";
 
 /**
  * Same-origin model catalog for the BILLY UI.
  *
- * Requires a valid development session, reads the Gateway JWT server-side,
+ * Requires a valid BFF session, obtains the Gateway JWT server-side,
  * and returns only the public projection. The JWT never appears here.
  */
-export async function GET() {
-  const denied = await requireDevSession();
-  if (denied) {
-    return denied;
-  }
-  // requireDevSession() reads the session cookie per request, keeping
-  // this handler dynamic: the check is never prerendered or cached.
+export async function GET(req: NextRequest) {
+  const auth = await requireBffSession(req);
+  if (auth instanceof NextResponse) return auth;
   try {
-    const { models } = await fetchModelCatalog();
+    const { models } = await fetchModelCatalog(auth.gateway);
     return NextResponse.json(
       { models },
       { headers: { "Cache-Control": "no-store" } },

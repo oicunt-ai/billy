@@ -1,6 +1,6 @@
+import { requireBffSession } from "@/lib/bff-session";
 import { invalidRequestBody, readJsonObject } from "@/lib/request-body";
 import { NextResponse, type NextRequest } from "next/server";
-import { authorizeMutation } from "@/lib/dev-auth";
 import {
   GatewayModelsError,
   openCompletionStream,
@@ -8,24 +8,15 @@ import {
 } from "@/lib/gateway-chat";
 
 /**
- * Stream a completion upstream as SSE (development session required).
+ * Stream a completion upstream as SSE (authenticated session required).
  *
  * Single attempt only: the request is forwarded once and the upstream
  * byte stream is piped back untouched. Client cancellation propagates via
  * the request signal. Nothing is retried — the turn may already persist.
  */
 export async function POST(req: NextRequest) {
-  const auth = authorizeMutation({
-    headers: req.headers,
-    url: req.url,
-    cookieHeader: req.headers.get("cookie"),
-  });
-  if (!auth.ok) {
-    return NextResponse.json(
-      { error: { code: auth.code, message: auth.message } },
-      { status: auth.status },
-    );
-  }
+  const auth = await requireBffSession(req);
+  if (auth instanceof NextResponse) return auth;
   let body: Record<string, unknown>;
   try {
     body = await readJsonObject(req, 65536, false);
@@ -44,12 +35,15 @@ export async function POST(req: NextRequest) {
     }
     throw error;
   }
+  const guard = auth.stream?.(req.signal);
   try {
     const upstream = await openCompletionStream({
+      ...auth.gateway,
       input,
-      clientSignal: req.signal,
+      clientSignal: guard?.signal ?? req.signal,
     });
-    return new Response(upstream.body, {
+    if (!upstream.body) throw new Error("Missing completion stream");
+    return new Response(guard ? guard.wrap(upstream.body) : upstream.body, {
       status: 200,
       headers: {
         "Content-Type": "text/event-stream; charset=utf-8",
@@ -58,6 +52,7 @@ export async function POST(req: NextRequest) {
       },
     });
   } catch (error) {
+    guard?.stop();
     if (error instanceof GatewayModelsError) {
       if (error.code === "CLIENT_ABORTED") {
         return new Response(null, { status: 499 });

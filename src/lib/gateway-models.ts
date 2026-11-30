@@ -1,8 +1,9 @@
+import { authProfile } from "./auth-profile.ts";
 /**
  * Server-only Platform Gateway client: authenticated model catalog only.
  *
- * Reads the development JWT from a Git-ignored file, calls one fixed
- * Gateway endpoint, and returns a sanitized public projection. The JWT
+ * Uses the current session's credential for one fixed Gateway endpoint
+ * and returns a sanitized public projection. The JWT
  * never leaves the server: it appears in neither return values nor logs.
  * Never import this from client components.
  */
@@ -90,9 +91,26 @@ export function resolveTokenFile(env: NodeJS.ProcessEnv = process.env): string {
 
 export interface FetchCatalogDeps {
   readonly fetchFn?: typeof fetch;
+  readonly accessToken?: string;
   readonly readTokenFile?: () => Promise<string>;
   readonly gatewayUrl?: string;
   readonly env?: NodeJS.ProcessEnv;
+}
+
+export async function readGatewayCredential(
+  deps: Pick<FetchCatalogDeps, "accessToken" | "readTokenFile">,
+  env: NodeJS.ProcessEnv,
+) {
+  try {
+    const raw = deps.accessToken ?? (authProfile(env) === "development"
+      ? await (deps.readTokenFile?.() ?? readFile(resolveTokenFile(env), "utf8"))
+      : "");
+    const token = raw.trim();
+    if (token && token.split(".").length === 3) return token;
+  } catch {
+    // Keep filesystem, deployment, and token details out of public errors.
+  }
+  throw new GatewayModelsError(503, "TOKEN_UNAVAILABLE", "Gateway credential unavailable");
 }
 
 export async function fetchModelCatalog(
@@ -103,26 +121,7 @@ export async function fetchModelCatalog(
     deps.gatewayUrl ?? envValue(env, "OICUNT_PLATFORM_GATEWAY_URL"),
   );
 
-  let token: string;
-  try {
-    const raw = deps.readTokenFile
-      ? await deps.readTokenFile()
-      : await readFile(resolveTokenFile(env), "utf8");
-    token = raw.trim();
-  } catch {
-    throw new GatewayModelsError(
-      503,
-      "TOKEN_UNAVAILABLE",
-      "Development credentials are unavailable",
-    );
-  }
-  if (token === "" || token.split(".").length !== 3) {
-    throw new GatewayModelsError(
-      503,
-      "TOKEN_UNAVAILABLE",
-      "Development credentials are unavailable",
-    );
-  }
+  const token = await readGatewayCredential(deps, env);
 
   const url = new URL(GATEWAY_MODELS_PATH, baseUrl);
   const fetchFn = deps.fetchFn ?? fetch;
@@ -130,6 +129,7 @@ export async function fetchModelCatalog(
   try {
     response = await fetchFn(url.toString(), {
       method: "GET",
+      redirect: "error",
       headers: {
         Accept: "application/json",
         Authorization: `Bearer ${token}`,
@@ -161,7 +161,7 @@ export async function fetchModelCatalog(
     throw new GatewayModelsError(
       503,
       "TOKEN_REJECTED",
-      "Development credentials were rejected",
+      deps.accessToken ? "Gateway rejected the account credential" : "Development credentials were rejected",
     );
   }
   if (response.status === 403) {

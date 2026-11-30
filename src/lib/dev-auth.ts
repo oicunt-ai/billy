@@ -7,6 +7,7 @@
  */
 
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { authProfile } from "./auth-profile.ts";
 
 if (typeof window !== "undefined") {
   throw new Error("src/lib/dev-auth.ts is server-only");
@@ -35,9 +36,11 @@ const loginAttempts = new Map<string, RateRecord>();
 
 /** Explicit opt-in plus a hard production kill-switch. */
 export function isDevAuthEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return (
-    env["BILLY_DEV_AUTH_ENABLED"] === "true" && env["NODE_ENV"] !== "production"
-  );
+  try {
+    return authProfile(env) === "development" && env["BILLY_DEV_AUTH_ENABLED"] === "true";
+  } catch {
+    return false;
+  }
 }
 
 /** Null when missing or too short — there is no default secret. */

@@ -1,17 +1,16 @@
 /**
  * Server-only Platform Gateway client: conversations and completions.
  *
- * Uses the development JWT from a Git-ignored file, calls fixed Gateway
- * paths only, and surfaces safe errors. Completions are single-attempt by
+ * Uses the authenticated session bearer for fixed Gateway paths and
+ * surfaces safe errors. Completions are single-attempt by
  * construction: no loops, no retries — the backend may already have
  * persisted the turn. Never import this from client components.
  */
 
-import { readFile } from "node:fs/promises";
 import {
   GatewayModelsError,
   resolveGatewayBaseUrl,
-  resolveTokenFile,
+  readGatewayCredential,
 } from "./gateway-models.ts";
 import { messageContentToText, toDisplayRole } from "../components/chat/message-content.ts";
 import { MAX_CONVERSATION_TITLE_LENGTH } from "../components/chat/conversation-utils.ts";
@@ -69,6 +68,7 @@ interface GatewayAuth {
 
 export interface ChatDeps {
   readonly fetchFn?: typeof fetch;
+  readonly accessToken?: string;
   readonly readTokenFile?: () => Promise<string>;
   readonly gatewayUrl?: string;
   readonly env?: NodeJS.ProcessEnv;
@@ -84,27 +84,7 @@ async function resolveGatewayAuth(deps: ChatDeps): Promise<GatewayAuth> {
   const baseUrl = resolveGatewayBaseUrl(
     deps.gatewayUrl ?? envValue(env, "OICUNT_PLATFORM_GATEWAY_URL"),
   );
-  let token: string;
-  try {
-    const raw = deps.readTokenFile
-      ? await deps.readTokenFile()
-      : await readFile(resolveTokenFile(env), "utf8");
-    token = raw.trim();
-  } catch {
-    throw new GatewayModelsError(
-      503,
-      "TOKEN_UNAVAILABLE",
-      "Development credentials are unavailable",
-    );
-  }
-  if (token === "" || token.split(".").length !== 3) {
-    throw new GatewayModelsError(
-      503,
-      "TOKEN_UNAVAILABLE",
-      "Development credentials are unavailable",
-    );
-  }
-  return { baseUrl, token };
+  return { baseUrl, token: await readGatewayCredential(deps, env) };
 }
 
 function isTimeout(error: unknown): boolean {
@@ -154,12 +134,13 @@ function mapStatus(
   status: number,
   errorText: string,
   action: string,
+  identity = false,
 ): GatewayModelsError {
   if (status === 401) {
     return new GatewayModelsError(
       503,
       "TOKEN_REJECTED",
-      "Development credentials were rejected",
+      identity ? "Gateway rejected the account credential" : "Development credentials were rejected",
     );
   }
   if (status === 403) {
@@ -238,6 +219,7 @@ export async function createConversation(
   try {
     response = await fetchFn(url.toString(), {
       method: "POST",
+      redirect: "error",
       headers: {
         Accept: "application/json",
         "Content-Type": "application/json",
@@ -264,7 +246,7 @@ export async function createConversation(
     throw mapStatus(
       response.status,
       await readSafeErrorText(response),
-      "Conversation creation",
+      "Conversation creation", Boolean(deps.accessToken),
     );
   }
   let body: unknown;
@@ -359,6 +341,7 @@ export async function openCompletionStream(
   try {
     response = await fetchFn(url.toString(), {
       method: "POST",
+      redirect: "error",
       headers: {
         Accept: "text/event-stream",
         "Content-Type": "application/json",
@@ -396,6 +379,7 @@ export async function openCompletionStream(
       response.status,
       await readSafeErrorText(response),
       "Completion request",
+      Boolean(deps.accessToken),
     );
   }
   if (!response.body) {
@@ -548,6 +532,7 @@ async function gatewayRequest(
   try {
     response = await fetchFn(url.toString(), {
       method: request.method,
+      redirect: "error",
       headers: {
         Accept: "application/json",
         ...(hasBody ? { "Content-Type": "application/json" } : {}),
@@ -565,7 +550,7 @@ async function gatewayRequest(
     throw new GatewayModelsError(502, "GATEWAY_UNREACHABLE", `${request.action} failed`);
   }
   if (!response.ok) {
-    throw mapStatus(response.status, await readSafeErrorText(response), request.action);
+    throw mapStatus(response.status, await readSafeErrorText(response), request.action, Boolean(deps.accessToken));
   }
   try {
     return await response.json();

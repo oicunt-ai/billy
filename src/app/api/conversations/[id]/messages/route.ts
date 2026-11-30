@@ -1,5 +1,5 @@
+import { requireBffSession } from "@/lib/bff-session";
 import { NextResponse, type NextRequest } from "next/server";
-import { requireDevSession } from "@/lib/bff-session";
 import {
   GatewayModelsError,
   listMessages,
@@ -14,10 +14,8 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const denied = await requireDevSession();
-  if (denied) {
-    return denied;
-  }
+  const auth = await requireBffSession(request);
+  if (auth instanceof NextResponse) return auth;
   const { id } = await params;
   let conversationId: string;
   try {
@@ -33,7 +31,7 @@ export async function GET(
   }
   try {
     const options = parseMessagePageQuery(new URL(request.url).searchParams);
-    const page = await listMessages({ conversationId }, { ...options, signal: request.signal });
+    const page = await listMessages({ ...auth.gateway, conversationId }, { ...options, signal: request.signal });
     return NextResponse.json(
       page,
       { headers: { "Cache-Control": "no-store" } },
