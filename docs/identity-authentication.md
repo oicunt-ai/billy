@@ -37,7 +37,7 @@ Authorization rows store a digest of the random state and a digest of the browse
 
 The callback independently validates the access JWT against pinned JWKS, matches its subject and central session ID to the verified ID token, introspects it, and confirms both account and tenant through Gateway context. Gateway clients forward the current session's access token. Cookie-authenticated mutations require the canonical Origin. All protected routes check local expiry, token purpose and signature, and current Identity liveness and entitlement before forwarding. A transient outage returns 503 and leaves the database session intact. Inactive or expired sessions yield 401. Binding or permission denial yields 403. Gateway credential rejection uses a separate error.
 
-Streams recheck every 15 seconds after the previous check completes. Identity fetches have a three-second deadline and bounded bodies. The expected detection window is the polling interval plus one bounded verification pass, subject to scheduling and infrastructure delays. Local expiry independently aborts the stream. A failed check stops forwarding and signals upstream cancellation. A streaming cancellation cannot establish provider termination or rollback. At four checks per minute per continuously active stream, benchmark deployed concurrency and keep headroom for interactive traffic within Identity's configured rate limits.
+Streams recheck every 15 seconds after the previous check completes. Identity fetches have a three-second deadline and bounded bodies. The expected detection window is the polling interval plus one bounded verification pass, subject to scheduling and infrastructure delays. Local expiry independently aborts the stream. A failed check stops forwarding and signals upstream cancellation. On the isolated Phase 06E stack that cancellation aborted the Model Gateway's outbound provider request and produced a request-only usage event; deployed proxies and real provider billing still require their own verification. At four checks per minute per continuously active stream, benchmark deployed concurrency and keep headroom for interactive traffic within Identity's configured rate limits.
 
 When the token expires, BILLY replaces the chat with a reauthorization view and a user-controlled top-level sign-in action. The existing Accounts cookie may satisfy reauthorization without a password prompt. The BFF requests no refresh grant and does not replay any completion or mutation. An unsent composer draft may be stored in tab-scoped `sessionStorage` for up to ten minutes, bound to a server-issued opaque HMAC reference derived from the verified account and personal tenant. It is consumed once only after a successful session check for the same account, and discarded on mismatch, expiry, logout, malformed data or account change. This storage contains only composer text; it never contains protected history or credentials. Because browser storage is accessible to same-origin script and browser extensions, deployments must continue to enforce the documented CSP and XSS protections. If storage is unavailable, the draft remains in memory and is lost on navigation.
 
@@ -100,16 +100,16 @@ The operator-provided [06D.2 verification report](../../06D2-VERIFICATION-REPORT
 | 14 | Browser back after sign-out | **PASS** — no authenticated content was restored. |
 | 15 | Stale-response protection | **PASS** — lifecycle ownership and aborted requests prevented late protected responses from restoring state. |
 | 16 | Temporary Identity outage and recovery state | **PASS** — outage was shown separately from sign-out, with retry available. |
-| 17 | Active-stream invalidation | **PARTIAL / NOT VERIFIED** — the report verified that the outage state hid the composer and prevented new completions. It does not establish that a completion stream already in progress was cancelled and stopped forwarding data after central invalidation. Carry that exact case into Phase 06E. |
+| 17 | Active-stream invalidation | **PASS in Phase 06E** — see [Phase 06E runtime verification](#phase-06e-runtime-verification-2026-12-01). The 06D.2 outage snapshot only proved that new work was blocked. |
 | 18 | Identity recovery | **PASS** — retry restored the session after Identity recovery. |
-| 19 | Mobile layout | **PASS at 390×844** — sign-in and open sidebar were captured. |
-| 20 | Desktop layout | **PASS** — desktop sidebar and authenticated layout were captured; exact viewport dimensions were not reported. |
+| 19 | Mobile layout | **PASS at 390×844** (06D.2) and at **320×800** (06E) — sign-in, home, conversation, open sidebar and expired-session screens captured. |
+| 20 | Desktop layout | **PASS** — 06D.2 captured the desktop sidebar and authenticated layout without reporting dimensions; 06E measured 768×1024 and 1536×735. |
 | 21 | Light appearance | **PASS** — tested on mobile and desktop. |
 | 22 | Dark appearance | **PASS** — tested on mobile and desktop. |
 | 23 | System appearance | **PASS** — preference followed `prefers-color-scheme` on mobile and desktop. |
 | 24 | Cross-tab appearance sync | **PASS** — the other tab received the local-storage appearance change. |
 
-The 320px and 768px viewport sizes were **NOT VERIFIED**. The report documents 390×844 and a desktop layout without exact dimensions; the 768px breakpoint in source is not evidence that a 768px browser viewport was tested. Both widths remain Phase 06E responsive checks.
+The 320px and 768px viewport sizes were not verified in Phase 06D.2. Phase 06E measured them directly: 768×1024 and 320×800, each with `document.documentElement.scrollWidth` equal to `clientWidth`, no elements beyond the viewport and no horizontal overflow. The screens checked were sign-in, home, a conversation with persisted history, the mobile sidebar dialog and the expired-session screen. Screenshots were written to `%TEMP%\shots\`.
 
 The report records 17 screenshots in `%TEMP%\shots\`; they were retained outside the repository. Synthetic account credentials are intentionally not reproduced here.
 
@@ -132,8 +132,17 @@ Draft evidence covers same-account restoration, rejection on account-reference m
 
 The disposable `oicunt-billy-06d2-pg` container and temporary harness directory were removed. The screenshots were preserved in the temp directory. The original `oicunt-postgres-local` container remained stopped and its volume intact; the report states other existing containers and volumes were unchanged. No commit or push was made, and the Phase 06D implementation remained uncommitted.
 
-#### Phase 06E carry-forward
+### Phase 06E runtime verification (2026-12-01)
 
-- **NOT VERIFIED** — start an authenticated completion stream, invalidate the central session or make liveness unavailable, and prove cancellation plus no further protected bytes are forwarded. The 06D.2 outage snapshot only proves that new work was blocked; Phase 06D.1's separate stream-cancellation result does not replace this UX/invalidation scenario.
-- **NOT VERIFIED** — responsive browser checks at 320px and 768px; record actual viewport dimensions and horizontal-overflow results.
-- Keep deployment-only guarantees separate: TLS/cookie behavior behind production ingress, real email delivery, production concurrency and real inference/provider cancellation were not established by this isolated run.
+The isolated Phase 06E run re-ran the authenticated path end to end against real services and disposable PostgreSQL: OICUNT Identity, Usage, the production-profile Gateway, BILLY, and the five AI Platform services, with a deterministic Groq-compatible mock provider only at the external inference boundary. Two synthetic email-verified accounts were used. Full evidence is in [the Phase 06E report](../../06E-VERIFICATION-REPORT.md).
+
+- **PASS — active-stream central invalidation.** An Alice SSE completion was started, and once tokens were flowing `POST /api/auth/sign-out-all` revoked the Identity session from the same cookie jar. The next 15-second liveness poll failed, BILLY aborted the response with no `finish` event and forwarded no bytes after termination. Detection took 13.5s; 11 token events arrived between invalidation and detection, none afterwards. The mock provider recorded one cancelled stream and zero completions, Model Gateway emitted a request-only usage event (`{"units.requests":1}`) without invented token counts, the metering outbox drained to zero and no admission lease remained.
+- **PASS — downstream cancellation propagation (defect fixed).** The run found that the Model Gateway attached its disconnect listener to the request after the body had been consumed, by which point Node had already emitted the request close event, so a caller disconnect never aborted the outbound provider attempt. Both unary and streaming dispatch now listen on the response close event and abort only when `res.writableEnded` is false. A focused regression test fails on the previous code and passes on the fix; after the fix the mock provider recorded cancellation instead of completing the cancelled stream.
+- **PASS — responsive checks at 768px and 320px.** At 768×1024 and 320×800 `document.documentElement.scrollWidth` equalled `clientWidth` with no overflow offenders. Sign-in, home, a conversation with persisted history, the 320px sidebar dialog and the expired-session screen were captured in `%TEMP%\shots\`.
+- **PASS — cross-account and security regression.** Bob could not list, read, rename, delete or continue Alice's conversation through BILLY or the internal Memory/Orchestrator boundaries; unauthenticated internal calls, invalid Gateway bearers, foreign/no-Origin mutations, cookie attributes, no-store and security headers all held. Bob's own turns still worked and Alice's history was unchanged.
+
+#### Phase 06E carry-forward status
+
+- **CLOSED** — authenticated stream invalidation: cancellation, no further protected bytes, provider cancellation, request-only usage and lease release were proven on the isolated stack.
+- **CLOSED** — responsive browser checks at 320px and 768px with actual dimensions and overflow results.
+- **OPEN for Phase 07** — deployment-only guarantees: TLS/cookie behavior behind production ingress, proxy disconnect propagation, real provider settlement, production concurrency and real email delivery.
