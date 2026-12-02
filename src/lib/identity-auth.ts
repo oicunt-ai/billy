@@ -98,7 +98,7 @@ export class IdentityAuth {
     return rp;
   }
 
-  async start(browser?: string) {
+  async start(browser?: string, registration = false) {
     const rp = await this.party();
     const state = opaqueId();
     const nonce = oidc.randomNonce();
@@ -106,6 +106,7 @@ export class IdentityAuth {
     browser = isOpaque(browser) ? browser : opaqueId();
     await this.store.putFlow("login", state, browser, { nonce, verifier });
     const url = oidc.buildAuthorizationUrl(rp, {
+      ...(registration ? { prompt: "create" } : {}),
       redirect_uri: this.config.callback, scope: "openid profile", resource: this.config.resource,
       state, nonce, code_challenge: await oidc.calculatePKCECodeChallenge(verifier),
       code_challenge_method: "S256",

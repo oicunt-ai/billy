@@ -175,12 +175,17 @@ test("OIDC client binds callback, signed identities, liveness and logout to the 
     throw Error("Unexpected destination");
   });
   const auth = new IdentityAuth(config, store);
+  const registration = await auth.start(undefined, true);
+  assert.equal(registration.url.searchParams.get("prompt"), "create");
+  assert.equal(registration.url.searchParams.get("redirect_uri"), config.callback);
+  assert.equal(registration.url.searchParams.get("code_challenge_method"), "S256");
   async function start() {
     const flow = await auth.start();
     nonce = flow.url.searchParams.get("nonce");
     challenge = flow.url.searchParams.get("code_challenge");
     assert.equal(flow.url.searchParams.get("code_challenge_method"), "S256");
     assert.equal(flow.url.searchParams.get("scope"), "openid profile");
+    assert.equal(flow.url.searchParams.has("prompt"), false);
     return { ...flow, response: new URLSearchParams({ code: "synthetic-code", state: flow.url.searchParams.get("state") }) };
   }
   const flow = await start();

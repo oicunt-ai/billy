@@ -27,9 +27,9 @@ export async function GET(request: NextRequest, context: Context) {
     action = (await context.params).action;
     const browser = request.cookies.get(auth.flowCookie)?.value;
     const sessionId = request.cookies.get(auth.sessionCookie)?.value;
-    if (action === "sign-in") {
+    if (action === "sign-in" || action === "sign-up") {
       if (request.headers.get("sec-fetch-site") === "cross-site") return new Response(null, { status: 403, headers });
-      const flow = await auth.start(browser);
+      const flow = await auth.start(browser, action === "sign-up");
       const response = NextResponse.redirect(flow.url, { status: 303, headers });
       cookie(response, auth.flowCookie, flow.browser, config.secure, config.transactionSeconds);
       return response;
@@ -58,7 +58,7 @@ export async function GET(request: NextRequest, context: Context) {
     }
     return new Response(null, { status: 404, headers });
   } catch (error) {
-    if (origin && (action === "callback" || action === "sign-in")) {
+    if (origin && (action === "callback" || action === "sign-in" || action === "sign-up")) {
       const known = error instanceof SessionFailure ? error : null;
       const result = known?.status === 403 ? "denied" : known?.status === 503 ? "unavailable" : "failed";
       return NextResponse.redirect(new URL("/?identityAuth=" + result, origin), { status: 303, headers });
