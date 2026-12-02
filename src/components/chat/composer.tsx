@@ -9,7 +9,7 @@ import { MAX_MESSAGE_LENGTH, promptSuggestions, suggestedDraft, validDraft } fro
 interface ComposerProps {
   disabled: boolean;
   disabledReason: string;
-  onSend?: (text: string) => void;
+  onSend?: (text: string) => boolean | void;
   onStop?: (() => void) | undefined;
   clearSignal?: number;
   draft?: string;
@@ -45,7 +45,9 @@ export function Composer({ disabled, disabledReason, onSend, onStop, clearSignal
   }, [draft]);
 
   function submit() {
-    if (canSend) onSend?.(draft);
+    if (!canSend || onSend?.(draft) === false) return;
+    setEntry({ draft: "", generation: clearSignal });
+    onDraftChange?.("");
   }
 
   return (

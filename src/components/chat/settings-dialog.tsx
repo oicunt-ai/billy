@@ -5,6 +5,7 @@ import { Info, Keyboard, Palette, UserRound, X } from "lucide-react";
 import { useId, useLayoutEffect, useRef } from "react";
 import { AppearanceControl } from "@/components/appearance/appearance-control";
 import type { Session } from "./chat-lifecycle";
+import type { DailyUsage } from "@/lib/gateway-chat";
 import { isMacPlatform, shortcutBindings, shortcutKeys } from "./chat-shortcuts";
 
 export type SettingsSection = "general" | "account" | "shortcuts" | "about";
@@ -16,11 +17,13 @@ const sections = [
   { key: "about", label: "About", Icon: Info },
 ] as const;
 
-export function SettingsDialog({ section, session, identity = false, displayName = null, onNavigate, onClose, onSignOut, onSignOutAll }: {
+export function SettingsDialog({ section, session, identity = false, displayName = null, dailyUsage = null, dailyUsageState = "loading", onNavigate, onClose, onSignOut, onSignOutAll }: {
   section: SettingsSection | null;
   session: Session;
   identity?: boolean;
   displayName?: string | null;
+  dailyUsage?: DailyUsage | null;
+  dailyUsageState?: "loading" | "ready" | "unavailable";
   onNavigate: (section: SettingsSection) => void;
   onClose: () => void;
   onSignOut: () => void;
@@ -91,6 +94,14 @@ export function SettingsDialog({ section, session, identity = false, displayName
                         session === "denied" ? "This OICUNT account does not currently have BILLY access." :
                           session === "signing-out" ? "Signing out…" : uncertain ? "Sign-out could not be confirmed. Access remains paused." : "Signed out"}
                   </p> : null}
+                  {identity && isAuthenticated ? <div className="rounded-xl border border-divider p-3 text-sm">
+                    <h4 className="font-medium">Daily messages</h4>
+                    {dailyUsageState === "ready" && dailyUsage ? <dl className="mt-2 space-y-1">
+                      <div className="flex justify-between gap-3"><dt>Used</dt><dd>{dailyUsage.used} of {dailyUsage.limit}</dd></div>
+                      <div className="flex justify-between gap-3"><dt>Remaining</dt><dd>{dailyUsage.remaining}</dd></div>
+                      <div className="flex justify-between gap-3"><dt>Next reset</dt><dd>{new Date(dailyUsage.resetAt).toISOString().slice(0, 16).replace("T", " ")} UTC</dd></div>
+                    </dl> : <p className="mt-2 text-secondary-text" role="status">{dailyUsageState === "unavailable" ? "Usage is temporarily unavailable." : "Loading usage…"}</p>}
+                  </div> : null}
                   {!identity && (isAuthenticated || isPending || uncertain) ? (
                     <button type="button" disabled={isPending} onClick={onSignOut} className="billy-control billy-danger text-sm">
                       {uncertain ? "Retry sign-out" : isPending ? "Signing out…" : "Sign out"}

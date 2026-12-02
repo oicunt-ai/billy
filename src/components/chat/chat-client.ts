@@ -156,7 +156,7 @@ export interface RunCompletionInput {
 
 export type CompletionOutcome =
   | { readonly ok: true }
-  | { readonly ok: false; readonly code: string; readonly message: string };
+  | { readonly ok: false; readonly code: string; readonly message: string; readonly definitive?: boolean };
 
 export function isComposerSendKey(event: { key: string; shiftKey: boolean; isComposing: boolean }) {
   return event.key === "Enter" && !event.shiftKey && !event.isComposing;
@@ -230,7 +230,7 @@ export async function runCompletionStream(
     } catch {
       // Keep the default failure.
     }
-    return input.signal?.aborted ? abortedOutcome : { ok: false, code, message };
+    return input.signal?.aborted ? abortedOutcome : { ok: false, code, message, definitive: true };
   }
 
   const reader = response.body?.getReader();

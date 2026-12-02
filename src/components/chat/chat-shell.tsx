@@ -24,7 +24,7 @@ import { runCompletionStream } from "./chat-client";
 import { canStopGeneration, ChatLifecycle, isSending, SessionRequired } from "./chat-lifecycle";
 import { isModelSelectable, type PublicModel } from "./model-utils";
 import { messageContentToText } from "./message-content";
-import type { PublicConversation } from "@/lib/gateway-chat";
+import type { DailyUsage, PublicConversation } from "@/lib/gateway-chat";
 import type { ChatMessage, ChatStatus } from "./types";
 
 function toModelList(body: unknown): PublicModel[] {
@@ -304,6 +304,8 @@ async function revokeProductSession(signal: AbortSignal, identity: boolean) {
 export function ChatShell({ identity = false }: { identity?: boolean }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
+  const [dailyUsage, setDailyUsage] = useState<DailyUsage | null>(null);
+  const [dailyUsageState, setDailyUsageState] = useState<"loading" | "ready" | "unavailable">("loading");
   const settingsOpener = useRef<HTMLElement | null>(null);
 
   const [models, setModels] = useState<readonly PublicModel[]>([]);
@@ -336,6 +338,7 @@ export function ChatShell({ identity = false }: { identity?: boolean }) {
   const [identityAccount, setIdentityAccount] = useState<{ displayName: string | null; reference: string } | null>(null);
   const [identityNotice, setIdentityNotice] = useState<IdentityNotice>(null);
   const [composerDraft, setComposerDraft] = useState("");
+  const composerDraftRef = useRef("");
   const accountReferenceRef = useRef<string | null>(null);
   const draftRestoredFor = useRef<string | null>(null);
   const identityCheckRef = useRef<AbortController | null>(null);
@@ -346,6 +349,7 @@ export function ChatShell({ identity = false }: { identity?: boolean }) {
     setIdentityAccount(null);
     accountReferenceRef.current = null;
     setComposerDraft("");
+    composerDraftRef.current = "";
     setModels([]);
     setModelsStatus("loading");
     setModelsError(undefined);
@@ -375,6 +379,21 @@ export function ChatShell({ identity = false }: { identity?: boolean }) {
   const chat = useSyncExternalStore(lifecycle.subscribe, lifecycle.getSnapshot, lifecycle.getSnapshot);
   const { conversationId, messages, error, clearSignal } = chat;
   const sending = isSending(chat.phase);
+
+  useEffect(() => {
+    if (!identity || settingsSection !== "account" || chat.session !== "authenticated") return;
+    const controller = new AbortController();
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setDailyUsageState("loading");
+    void fetch("/api/usage", { cache: "no-store", signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Usage status unavailable");
+        const data: DailyUsage = await response.json();
+        if (!controller.signal.aborted) { setDailyUsage(data); setDailyUsageState("ready"); }
+      })
+      .catch(() => { if (!controller.signal.aborted) setDailyUsageState("unavailable"); });
+    return () => controller.abort();
+  }, [identity, settingsSection, chat.session, chat.phase]);
   const welcome = chat.phase === "idle" && conversationId === null && messages.length === 0;
   const activity = {
     preparing: "Preparing conversation…",
@@ -553,7 +572,10 @@ export function ChatShell({ identity = false }: { identity?: boolean }) {
       accountReferenceRef.current = reference;
       setIdentityNotice(null);
       if (draftRestoredFor.current !== reference) {
-        try { setComposerDraft(takeIdentityDraft(window.sessionStorage, reference)); } catch { setComposerDraft(""); }
+        try {
+          composerDraftRef.current = takeIdentityDraft(window.sessionStorage, reference);
+          setComposerDraft(composerDraftRef.current);
+        } catch { composerDraftRef.current = ""; setComposerDraft(""); }
         draftRestoredFor.current = reference;
       }
       lifecycle.markAuthenticated();
@@ -645,13 +667,21 @@ export function ChatShell({ identity = false }: { identity?: boolean }) {
     void lifecycle.select(id);
   }
 
-  function handleSend(text: string) {
+  function handleSend(text: string): boolean {
     const model = models.find((item) => item.id === selectedModelId && isModelSelectable(item));
-    if (model) void lifecycle.send(text, model.id, model.displayName, () => { void loadConversations(true); });
+    if (!model || !lifecycle.canSend()) return false;
+    const accountReference = accountReferenceRef.current;
+    void lifecycle.send(text, model.id, model.displayName, () => { void loadConversations(true); }, () => {
+      if (composerDraftRef.current === "" && (!identity || accountReferenceRef.current === accountReference)) {
+        handleDraftChange(text);
+      }
+    });
+    return true;
   }
 
   function handleNewChat() {
     lifecycle.reset();
+    handleDraftChange("");
     setSelectedConversation(null);
     if (mobileOpen) closeMobileDrawer();
   }
@@ -679,6 +709,7 @@ export function ChatShell({ identity = false }: { identity?: boolean }) {
   }
 
   function handleDraftChange(value: string) {
+    composerDraftRef.current = value;
     setComposerDraft(value);
     if (!identity) return;
     try { saveIdentityDraft(window.sessionStorage, accountReferenceRef.current, value); } catch { /* drafts remain in memory */ }
@@ -867,6 +898,7 @@ export function ChatShell({ identity = false }: { identity?: boolean }) {
       setDeleteTarget(null);
       if (lifecycle.getSnapshot().conversationId === target.id) {
         lifecycle.reset();
+        handleDraftChange("");
         setSelectedConversation(null);
       }
     } catch (error) {
@@ -899,6 +931,17 @@ export function ChatShell({ identity = false }: { identity?: boolean }) {
     : sessionLocked ? "Sign-out is pending. Chat is paused."
     : !authed ? "Sign in to enable sending."
     : selectedModelId === null ? "No selectable model available." : "";
+
+  if (identity && chat.session !== "authenticated") return (
+    <main className="billy-shell flex min-h-svh flex-col bg-canvas text-primary-text">
+      <IdentityEntry
+        status={chat.session === "disabled" ? "unavailable" : chat.session}
+        notice={identityNotice}
+        reauthorization={everAuthenticated.current && chat.session === "required"}
+        onRetry={() => { if (chat.session === "logout-unconfirmed") { handleSignOut(); } else { setIdentityNotice(null); void checkIdentitySession(true); } }}
+      />
+    </main>
+  );
 
   return (
     <div ref={shellRef} className="billy-shell billy-chat-shell flex min-w-0 overflow-hidden bg-canvas text-primary-text">
@@ -1045,15 +1088,16 @@ export function ChatShell({ identity = false }: { identity?: boolean }) {
             onSend={handleSend}
             onStop={canStopGeneration(chat.phase) ? () => { void lifecycle.stop(); } : undefined}
             clearSignal={clearSignal}
-            draft={identity ? composerDraft : undefined}
-            onDraftChange={identity ? handleDraftChange : undefined}
+            draft={composerDraft}
+            onDraftChange={handleDraftChange}
           />
           </>}
         </main>
       </div>
 
       <SettingsDialog section={settingsSection} session={chat.session} identity={identity}
-        displayName={identityAccount?.displayName ?? null} onNavigate={setSettingsSection}
+        displayName={identityAccount?.displayName ?? null} dailyUsage={dailyUsage} dailyUsageState={dailyUsageState}
+        onNavigate={setSettingsSection}
         onClose={closeSettings} onSignOut={handleSignOut} onSignOutAll={identity ? handleCentralSignOut : undefined} />
 
       <RenameDialog

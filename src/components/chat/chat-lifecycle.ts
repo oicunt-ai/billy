@@ -244,7 +244,8 @@ export class ChatLifecycle {
     if (canStopGeneration(this.state.phase)) return this.stopOwnedTurn?.();
   }
 
-  async send(text: string, model: string, modelName: string, refreshConversations: () => void) {
+  async send(text: string, model: string, modelName: string, refreshConversations: () => void,
+    onNotSent?: () => void) {
     const content = text.trim();
     if (!content || !this.canSend()) return;
     const owner = this.begin("transcript");
@@ -346,6 +347,7 @@ export class ChatLifecycle {
                   " Your message was not sent. You can copy it from the conversation.",
               },
             });
+            onNotSent?.();
             refreshConversations();
           }
           return;
@@ -380,6 +382,16 @@ export class ChatLifecycle {
       }
       if (outcome.code === "AUTH_REQUIRED") {
         this.changeSession("required");
+        return;
+      }
+
+      if (outcome.definitive) {
+        this.update({ phase: "failed",
+          messages: [...previousMessages, { ...user, persistence: "not-sent" }],
+          error: { code: outcome.code, message: outcome.message },
+        });
+        onNotSent?.();
+        this.finish("transcript", owner);
         return;
       }
 

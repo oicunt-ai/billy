@@ -13,6 +13,7 @@ import {
   GATEWAY_COMPLETIONS_PATH,
   GATEWAY_CONVERSATIONS_PATH,
   GatewayModelsError,
+  fetchDailyUsage,
   MAX_USER_MESSAGE_LENGTH,
   createConversation,
   deleteConversation,
@@ -250,6 +251,34 @@ describe("openCompletionStream", () => {
     assert.ok(error instanceof GatewayModelsError);
     assert.equal(error.status, 400);
   });
+
+  it("distinguishes daily allowance exhaustion from transient rate limits", async () => {
+    for (const [upstreamCode, expectedCode] of [["DAILY_LIMITED", "DAILY_LIMITED"], ["RATE_LIMITED", "RATE_LIMITED"]]) {
+      const error = await openCompletionStream({
+        fetchFn: async () => jsonResponse(429, { error: { code: upstreamCode } }),
+        readTokenFile: async () => FIXTURE_TOKEN, gatewayUrl: GATEWAY_URL, input,
+      }).catch((failure) => failure);
+      assert.equal(error.code, expectedCode);
+      assert.equal(error.status, 429);
+      if (expectedCode === "DAILY_LIMITED")
+        assert.equal(error.message, "You've reached your daily message limit. Please try again after your limit resets.");
+    }
+  });
+});
+
+it("reads only validated daily usage from the Gateway", async () => {
+  const deps = { readTokenFile: async () => FIXTURE_TOKEN, gatewayUrl: GATEWAY_URL };
+  const valid = { limit: 50, used: 9, remaining: 41, resetAt: "2026-12-03T00:00:00.000Z" };
+  assert.deepEqual(await fetchDailyUsage({ ...deps,
+    fetchFn: async (url, init) => {
+      assert.equal(String(url), `${GATEWAY_URL}/api/v1/ai/usage`);
+      assert.equal(init.headers.Authorization, `Bearer ${FIXTURE_TOKEN}`);
+      return jsonResponse(200, { success: true, data: valid });
+    },
+  }), valid);
+  await assert.rejects(fetchDailyUsage({ ...deps,
+    fetchFn: async () => jsonResponse(200, { data: { ...valid, remaining: 50 } }),
+  }), (error) => error instanceof GatewayModelsError && error.code === "BAD_RESPONSE");
 });
 
 function upstreamConversationList() {

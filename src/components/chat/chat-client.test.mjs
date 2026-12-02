@@ -166,7 +166,7 @@ describe("runCompletionStream", () => {
       onToken: () => {},
     });
     assert.equal(httpCalls.length, 1);
-    assert.deepEqual(rejected, { ok: false, code: "VALIDATION_ERROR", message: "Bad." });
+    assert.deepEqual(rejected, { ok: false, code: "VALIDATION_ERROR", message: "Bad.", definitive: true });
   });
 
   it("reports cancellation and connection failures distinctly", async () => {

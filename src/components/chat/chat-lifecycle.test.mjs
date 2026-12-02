@@ -341,17 +341,47 @@ test("401 clears protected state, aborts every owner and rejects stale authentic
 });
 
 test("create failure marks the draft not sent, refreshes sidebar and permits a new send", async () => {
-  let completions = 0, refreshes = 0;
+  let completions = 0, refreshes = 0, restorations = 0;
   const { lifecycle } = harness({
     create: async () => { throw new Error("creation uncertain"); },
     complete: async () => { completions++; return { ok: true }; },
   });
-  await send(lifecycle, "draft", () => refreshes++);
+  await lifecycle.send("draft", model, "Test", () => refreshes++, () => restorations++);
   assert.equal(lifecycle.getSnapshot().conversationId, null);
   assert.equal(lifecycle.getSnapshot().messages[0].persistence, "not-sent");
   assert.equal(lifecycle.getSnapshot().phase, "failed");
   assert.equal(lifecycle.canSend(), true);
-  assert.deepEqual([completions, refreshes], [0, 1]);
+  assert.deepEqual([completions, refreshes, restorations], [0, 1, 1]);
+});
+
+test("successful and uncertain completions do not request draft restoration", async () => {
+  for (const outcome of [{ ok: true }, { ok: false, code: "STREAM_INTERRUPTED", message: "Interrupted." }]) {
+    let restorations = 0;
+    const { lifecycle } = harness({
+      complete: async () => outcome,
+      history: async () => page("saved", false),
+    });
+    await lifecycle.send("draft", model, "Test", () => {}, () => restorations++);
+    assert.equal(restorations, 0);
+  }
+});
+
+test("definitive daily denial shows its reason without a misleading save warning", async () => {
+  let historyCalls = 0, restorations = 0;
+  const { lifecycle } = harness({
+    create: async () => 'server-chat',
+    complete: async () => ({ ok: false, code: 'DAILY_LIMITED',
+      message: "You've reached your daily message limit. Please try again after your limit resets.", definitive: true }),
+    history: async () => { historyCalls++; return page('server-chat', false); },
+  });
+  await lifecycle.send('message', model, 'Test', () => {}, () => restorations++);
+  const snapshot = lifecycle.getSnapshot();
+  assert.equal(snapshot.phase, 'failed');
+  assert.equal(snapshot.error.code, 'DAILY_LIMITED');
+  assert.equal(snapshot.error.message, "You've reached your daily message limit. Please try again after your limit resets.");
+  assert.equal(snapshot.messages[0].persistence, 'not-sent');
+  assert.equal(historyCalls, 0);
+  assert.equal(restorations, 1);
 });
 
 test("ambiguous completion refreshes once without replay and retains partial text for incomplete history", async () => {

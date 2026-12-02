@@ -107,7 +107,7 @@ async function readSafeErrorText(response: Response): Promise<string> {
 // arbitrary internal text in the code field as well as the message field.
 const PUBLIC_GATEWAY_ERROR_CODES = new Set([
   "VALIDATION_ERROR", "AUTHENTICATION_ERROR", "FORBIDDEN", "RATE_LIMITED",
-  "CONCURRENCY_LIMITED", "MODEL_UNAVAILABLE", "PROVIDER_UNAVAILABLE",
+  "DAILY_LIMITED", "CONCURRENCY_LIMITED", "MODEL_UNAVAILABLE", "PROVIDER_UNAVAILABLE",
   "TIMEOUT", "CANCELLED", "PERSISTENCE_FAILURE", "INTERNAL_ERROR",
 ]);
 
@@ -155,10 +155,12 @@ function mapStatus(
     return new GatewayModelsError(status, code, `${action} was rejected`);
   }
   if (status === 429) {
+    const code = gatewayErrorCode(errorText);
     return new GatewayModelsError(
       429,
-      "RATE_LIMITED",
-      `${action} was rate limited`,
+      code === "DAILY_LIMITED" ? "DAILY_LIMITED" : code === "CONCURRENCY_LIMITED" ? "CONCURRENCY_LIMITED" : "RATE_LIMITED",
+      code === "DAILY_LIMITED" ? "You've reached your daily message limit. Please try again after your limit resets."
+        : `${action} was temporarily rate limited`,
     );
   }
   return new GatewayModelsError(502, "GATEWAY_ERROR", `${action} failed`);
@@ -321,6 +323,40 @@ export interface OpenStreamDeps extends ChatDeps {
   readonly input: ValidCompletionInput;
   /** Client abort propagates upstream; the ceiling bounds hung streams. */
   readonly clientSignal?: AbortSignal;
+}
+
+export interface DailyUsage {
+  readonly limit: number;
+  readonly used: number;
+  readonly remaining: number;
+  readonly resetAt: string;
+}
+
+export async function fetchDailyUsage(deps: ChatDeps): Promise<DailyUsage> {
+  const { baseUrl, token } = await resolveGatewayAuth(deps);
+  let response: Response;
+  try {
+    response = await (deps.fetchFn ?? fetch)(new URL('/api/v1/ai/usage', baseUrl), {
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+      cache: 'no-store', signal: AbortSignal.timeout(5000), redirect: 'error',
+    });
+  } catch {
+    throw new GatewayModelsError(503, 'GATEWAY_UNREACHABLE', 'Usage status is unavailable');
+  }
+  if (!response.ok) throw mapStatus(response.status, await readSafeErrorText(response), 'Usage status', Boolean(deps.accessToken));
+  let body: unknown;
+  try { body = await response.json(); } catch { throw new GatewayModelsError(502, 'BAD_RESPONSE', 'Usage status is unreadable'); }
+  const data = body && typeof body === 'object' ? (body as Record<string, unknown>).data : null;
+  if (!data || typeof data !== 'object' || Array.isArray(data))
+    throw new GatewayModelsError(502, 'BAD_RESPONSE', 'Usage status is unreadable');
+  const value = data as Record<string, unknown>;
+  if (!Number.isSafeInteger(value.limit) || !Number.isSafeInteger(value.used) ||
+      !Number.isSafeInteger(value.remaining) || typeof value.resetAt !== 'string' ||
+      !Number.isFinite(Date.parse(value.resetAt)) ||
+      (value.limit as number) < 1 || (value.used as number) < 0 ||
+      value.remaining !== Math.max(0, (value.limit as number) - (value.used as number)))
+    throw new GatewayModelsError(502, 'BAD_RESPONSE', 'Usage status is unreadable');
+  return value as unknown as DailyUsage;
 }
 
 /**
