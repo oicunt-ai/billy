@@ -1,6 +1,7 @@
-import type { CompletionOutcome, RunCompletionInput } from "./chat-client.ts";
+import type { CompletionOutcome, PublicStreamEvent, RunCompletionInput } from "./chat-client.ts";
 import type { ChatErrorInfo, ChatMessage } from "./types.ts";
 import { deriveConversationTitle } from "./conversation-title.ts";
+import { confirmedTokenUsage } from "./token-usage.ts";
 
 export type Session = "checking" | "authenticated" | "required" | "denied" | "unavailable" | "disabled" | "signing-out" | "logout-unconfirmed";
 type Phase = "idle" | "history-loading" | "history-failed" | "preparing" | "waiting" |
@@ -259,14 +260,20 @@ export class ChatLifecycle {
     };
     let reply = assistant;
     let id = this.state.conversationId;
-    const finishTurn = () => {
+    const finishTurn = (finish?: Extract<PublicStreamEvent, { readonly event: "finish" }>) => {
       if (!owns()) return;
+      const usage = finish ? confirmedTokenUsage(finish.usage) : null;
+      reply = {
+        ...reply,
+        ...(usage ? { usage } : {}),
+        ...(finish ? { finishReason: finish.finishReason as ChatMessage["finishReason"] } : {}),
+      };
       this.finish("transcript", owner);
       this.update({
         phase: "completed",
         messages: this.state.messages.map((message) =>
           message.id === user.id || message.id === reply.id
-            ? { ...message, persistence: undefined, isStreaming: false } : message),
+            ? { ...(message.id === reply.id ? reply : message), persistence: undefined, isStreaming: false } : message),
       });
     };
     const reconcile = async (historyOwner: AbortController, conversationId: string, phase: "interrupted" | "failed", error: ChatErrorInfo) => {

@@ -603,6 +603,33 @@ describe("listConversations", () => {
 });
 
 describe("listMessages", () => {
+  it("retains confirmed usage and output-limit metadata across a history page", async () => {
+    const data = upstreamMessages().data;
+    const assistant = data.messages[1];
+    const messages = [
+      { ...assistant, metadata: { model: "oicunt.model.alpha", finishReason: "length", usage: {
+        promptTokens: 0, completionTokens: 0, totalTokens: 0, usageSource: "provider",
+      } } },
+      { ...assistant, id: "msg_unknown", sequenceNumber: 3, metadata: { usage: {
+        promptTokens: 0, completionTokens: 0, totalTokens: 0, usageSource: "unknown",
+      } } },
+      { ...assistant, id: "msg_invalid", sequenceNumber: 4, metadata: { usage: {
+        promptTokens: 1, completionTokens: -1, totalTokens: 0, usageSource: "provider",
+      } } },
+    ];
+    const result = await listMessages({
+      fetchFn: async () => jsonResponse(200, { success: true, data: {
+        messages, hasMore: true, page: { limit: 50, nextBeforeSequence: 2 },
+      } }),
+      readTokenFile: async () => FIXTURE_TOKEN, gatewayUrl: GATEWAY_URL, conversationId: "conv_1",
+    });
+    assert.equal(result.messages[0].usage.totalTokens, 0);
+    assert.equal(result.messages[0].finishReason, "length");
+    assert.equal(result.messages[0].model, "oicunt.model.alpha");
+    assert.equal(result.messages[1].usage, undefined);
+    assert.equal(result.messages[2].usage, undefined);
+    assert.equal(result.hasMore, true);
+  });
   it("forwards exclusive boundaries and rejects legacy, nonprogressing, or out-of-bound pages", async () => {
     const base = { readTokenFile: async () => FIXTURE_TOKEN, gatewayUrl: GATEWAY_URL, conversationId: "conv_1" };
     const makePage = () => upstreamMessages().data;

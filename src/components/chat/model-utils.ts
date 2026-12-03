@@ -21,7 +21,7 @@ export type ModelPickerStatus =
 
 /**
  * Whether the picker must render an explanatory note instead of the
- * `<select>`. Loading and ready states always render the selector itself
+ * dropdown. Loading and ready states always render the trigger itself
  * (possibly disabled/empty), so gating on anything other than an explicit
  * status check — e.g. a JSX-null comparison, which is never null — hides
  * the control entirely.

@@ -58,6 +58,18 @@ function splitAt(text, points) {
 }
 
 describe("SseParser", () => {
+  it("preserves provider provenance and measured zero, while treating legacy usage as unknown", () => {
+    const finish = (usage) => `event: finish\ndata: ${JSON.stringify({ finishReason: "length", usage })}\n\n`;
+    const zero = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+    assert.equal(new SseParser().push(finish({ ...zero, usageSource: "provider" }))[0].usage.usageSource, "provider");
+    assert.equal(new SseParser().push(finish(zero))[0].usage.usageSource, "unknown");
+    for (const usage of [
+      { ...zero, promptTokens: -1, usageSource: "provider" },
+      { ...zero, totalTokens: 0.5, usageSource: "provider" },
+      { ...zero, totalTokens: "0", usageSource: "provider" },
+      { ...zero, usageSource: "untrusted" },
+    ]) assert.throws(() => new SseParser().push(finish(usage)), SseProtocolError);
+  });
   it("accumulates tokens split across arbitrary chunk boundaries", () => {
     const parser = new SseParser();
     const wire = `${tokenFrame("Hello")}${tokenFrame(" world")}${finishFrame()}`;
@@ -107,6 +119,7 @@ describe("runCompletionStream", () => {
   it("streams tokens and completes on finish with one request", async () => {
     const calls = [];
     const deltas = [];
+    const finishes = [];
     const outcome = await runCompletionStream({
       fetchFn: async (url, init) => {
         calls.push({ url, init });
@@ -114,11 +127,33 @@ describe("runCompletionStream", () => {
       },
       body,
       onToken: (delta) => deltas.push(delta),
+      onFinish: (event) => finishes.push(event),
     });
     assert.equal(calls.length, 1);
     assert.equal(calls[0].url, "/api/completions");
     assert.deepEqual(deltas.join(""), "Hello");
     assert.deepEqual(outcome, { ok: true });
+    assert.equal(finishes[0].usage.usageSource, "unknown");
+  });
+
+  it("delivers measured finish usage exactly once and never reports a cancelled finish as complete", async () => {
+    const usage = { promptTokens: 2, completionTokens: 3, totalTokens: 5, usageSource: "provider" };
+    const finish = (finishReason) => `event: finish\ndata: ${JSON.stringify({ finishReason, usage })}\n\n`;
+    const received = [];
+    const completed = await runCompletionStream({
+      fetchFn: async () => streamResponse([tokenFrame("Done"), finish("length")]),
+      body, onToken: () => {}, onFinish: (event) => received.push(event),
+    });
+    assert.equal(completed.ok, true);
+    assert.equal(received.length, 1);
+    assert.equal(received[0].usage.totalTokens, 5);
+    assert.equal(received[0].finishReason, "length");
+    const cancelled = await runCompletionStream({
+      fetchFn: async () => streamResponse([finish("cancelled")]),
+      body, onToken: () => {}, onFinish: (event) => received.push(event),
+    });
+    assert.equal(cancelled.ok, false);
+    assert.equal(received.length, 1);
   });
 
   it("surfaces terminal error events and treats truncated streams as failures", async () => {

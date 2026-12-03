@@ -24,6 +24,7 @@ import { runCompletionStream } from "./chat-client";
 import { canStopGeneration, ChatLifecycle, isSending, SessionRequired } from "./chat-lifecycle";
 import { isModelSelectable, type PublicModel } from "./model-utils";
 import { messageContentToText } from "./message-content";
+import { confirmedTokenUsage } from "./token-usage";
 import type { DailyUsage, PublicConversation } from "@/lib/gateway-chat";
 import type { ChatMessage, ChatStatus } from "./types";
 
@@ -141,6 +142,8 @@ function toChatMessages(body: unknown): ChatMessage[] {
         turnId: typeof item["turnId"] === "string" ? item["turnId"] : undefined,
         sequenceNumber: typeof item["sequenceNumber"] === "number" ? item["sequenceNumber"] : undefined,
         completionId: typeof item["completionId"] === "string" ? item["completionId"] : undefined,
+        finishReason: item["finishReason"] === "length" ? "length" : undefined,
+        usage: confirmedTokenUsage(item["usage"]) ?? undefined,
         role: item["role"] === "user" ? "user" : "assistant",
         content,
         model: typeof item["model"] === "string" ? item["model"] : undefined,

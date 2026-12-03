@@ -16,6 +16,7 @@ export type PublicStreamEvent =
         readonly promptTokens: number;
         readonly completionTokens: number;
         readonly totalTokens: number;
+        readonly usageSource: "provider" | "unknown";
       };
     }
   | { readonly event: "error"; readonly code: string; readonly message: string };
@@ -78,11 +79,13 @@ function parseFrame(frame: string): PublicStreamEvent | null {
   if (event === "finish") {
     const usage = data["usage"];
     if (
-      typeof data["finishReason"] !== "string" ||
+      !["stop", "length", "tool_calls", "content_filter", "error", "cancelled"].includes(String(data["finishReason"])) ||
       !isRecord(usage) ||
       !["promptTokens", "completionTokens", "totalTokens"].every(
-        (key) => typeof usage[key] === "number" && Number.isFinite(usage[key]),
+        (key) => typeof usage[key] === "number" && Number.isSafeInteger(usage[key]) && usage[key] >= 0,
       )
+      || (usage["usageSource"] !== undefined &&
+        usage["usageSource"] !== "provider" && usage["usageSource"] !== "unknown")
     ) {
       throw new SseProtocolError("Malformed finish event");
     }
@@ -93,6 +96,7 @@ function parseFrame(frame: string): PublicStreamEvent | null {
         promptTokens: usage["promptTokens"] as number,
         completionTokens: usage["completionTokens"] as number,
         totalTokens: usage["totalTokens"] as number,
+        usageSource: usage["usageSource"] === "provider" ? "provider" : "unknown",
       },
     };
   }
@@ -151,7 +155,7 @@ export interface RunCompletionInput {
   readonly body: CompletionRequestBody;
   readonly signal?: AbortSignal;
   readonly onToken: (delta: string) => void;
-  readonly onFinish?: () => void;
+  readonly onFinish?: (event: Extract<PublicStreamEvent, { readonly event: "finish" }>) => void;
 }
 
 export type CompletionOutcome =
@@ -275,7 +279,7 @@ export async function runCompletionStream(
           if (event.finishReason === "cancelled" || event.finishReason === "error") {
             return { ok: false, code: "STREAM_INTERRUPTED", message: "The response stopped before finishing." };
           }
-          input.onFinish?.();
+          input.onFinish?.(event);
           return { ok: true };
         } else {
           return { ok: false, code: event.code, message: event.message };

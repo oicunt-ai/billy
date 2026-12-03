@@ -2,6 +2,7 @@ import Image from "next/image";
 import { memo } from "react";
 import type { ChatMessage } from "./types";
 import { MessageCopyButton, MessageMarkdown } from "./message-markdown";
+import { TokenUsagePopover } from "./token-usage-popover";
 
 const persistenceLabels = {
   pending: "Pending",
@@ -23,6 +24,8 @@ export const MessageBubble = memo(function MessageBubble({ message }: { message:
       </div>
     );
   }
+  const completed = !message.isStreaming && !message.persistence &&
+    message.finishReason !== "cancelled" && message.finishReason !== "error";
   return (
     <article aria-label="BILLY response" className="min-w-0">
       <div className="mb-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
@@ -30,7 +33,9 @@ export const MessageBubble = memo(function MessageBubble({ message }: { message:
         <span className="text-sm font-semibold">BILLY</span>
         {message.model ? <span className="wrap-anywhere text-xs text-secondary-text">{message.model}</span> : null}
         {message.timestamp ? <span className="text-xs text-secondary-text">{message.timestamp}</span> : null}
+        {completed && message.usage ? <TokenUsagePopover usage={message.usage} /> : null}
       </div>
+      {completed && message.finishReason === "length" ? <p className="mb-2 text-xs text-secondary-text">Output limit reached.</p> : null}
       {label && label !== "Pending" ? <p className="mb-2 text-xs text-secondary-text">{label}</p> : null}
       <div data-testid={"message-" + message.id} className="min-w-0">
         {message.isStreaming

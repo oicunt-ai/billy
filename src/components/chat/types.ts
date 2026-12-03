@@ -21,6 +21,8 @@ export interface ChatMessage {
   readonly turnId?: string | undefined;
   readonly sequenceNumber?: number | undefined;
   readonly completionId?: string | undefined;
+  readonly finishReason?: "stop" | "length" | "tool_calls" | "content_filter" | "error" | "cancelled" | undefined;
+  readonly usage?: import("./token-usage.ts").ConfirmedTokenUsage | undefined;
 }
 
 export type ChatStatus = "idle" | "loading" | "error";

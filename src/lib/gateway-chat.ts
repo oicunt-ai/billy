@@ -14,6 +14,7 @@ import {
 } from "./gateway-models.ts";
 import { messageContentToText, toDisplayRole } from "../components/chat/message-content.ts";
 import { MAX_CONVERSATION_TITLE_LENGTH } from "../components/chat/conversation-utils.ts";
+import { confirmedTokenUsage, type ConfirmedTokenUsage } from "../components/chat/token-usage.ts";
 
 if (typeof window !== "undefined") {
   throw new Error("src/lib/gateway-chat.ts is server-only");
@@ -671,6 +672,7 @@ export interface HistoryMessage {
   readonly model?: string | undefined;
   readonly completionId?: string | undefined;
   readonly finishReason?: "stop" | "length" | "tool_calls" | "content_filter" | "error" | "cancelled" | undefined;
+  readonly usage?: ConfirmedTokenUsage | undefined;
 }
 
 export interface MessageHistory {
@@ -705,6 +707,7 @@ function toHistoryMessage(entry: unknown): HistoryMessage | null {
   const metadata = record["metadata"] && typeof record["metadata"] === "object" && !Array.isArray(record["metadata"])
     ? record["metadata"] as Record<string, unknown>
     : {};
+  const usage = record["role"] === "assistant" ? confirmedTokenUsage(metadata["usage"]) : null;
   return {
     id: record["id"],
     conversationId: record["conversationId"],
@@ -722,6 +725,7 @@ function toHistoryMessage(entry: unknown): HistoryMessage | null {
     ...(["stop", "length", "tool_calls", "content_filter", "error", "cancelled"].includes(String(metadata["finishReason"]))
       ? { finishReason: metadata["finishReason"] as HistoryMessage["finishReason"] }
       : {}),
+    ...(usage ? { usage } : {}),
   };
 }
 

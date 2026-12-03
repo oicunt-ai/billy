@@ -156,6 +156,24 @@ test("an SSE finish wins a Stop race before the transport promise settles", asyn
   assert.equal(lifecycle.getSnapshot().messages[1].persistence, undefined);
 });
 
+test("completed turns retain only confirmed usage and the selected model attribution", async () => {
+  const { lifecycle } = harness({
+    complete: async (input) => {
+      input.onToken("Reply");
+      input.onFinish({ event: "finish", finishReason: "length", usage: {
+        promptTokens: 0, completionTokens: 0, totalTokens: 0, usageSource: "provider",
+      } });
+      return { ok: true };
+    },
+  });
+  await lifecycle.send("first", "oicunt.model.first", "First model", () => {});
+  await lifecycle.send("second", "oicunt.model.second", "Second model", () => {});
+  const assistants = lifecycle.getSnapshot().messages.filter((message) => message.role === "assistant");
+  assert.deepEqual(assistants.map((message) => message.model), ["First model", "Second model"]);
+  assert.deepEqual(assistants.map((message) => message.usage?.totalTokens), [0, 0]);
+  assert.deepEqual(assistants.map((message) => message.finishReason), ["length", "length"]);
+});
+
 test("Stop reconciliation respects session expiry and New Chat invalidation", async () => {
   for (const expire of [true, false]) {
     const started = deferred(), completion = deferred(), history = deferred();
