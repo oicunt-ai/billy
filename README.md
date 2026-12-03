@@ -1,202 +1,57 @@
 # BILLY
 
-BILLY is a standalone AI chatbot web application powered by the existing
-OICUNT Platform and OICUNT AI Platform. This repository holds only the BILLY
-application — Platform and AI Platform live in their own repositories and
-are consumed over their public HTTP APIs.
+BILLY is OICUNT's locally demonstrated AI chat application. It offers authenticated, persistent conversations over seven selectable models from Groq, Google and NVIDIA NIM. Provider availability and free quotas can change; no unlimited inference or public production deployment is claimed.
 
-What BILLY implements: responsive chat UI with streaming assistant
-replies, OICUNT Accounts authentication plus a local development profile, an authenticated
-same-origin backend-for-frontend (model catalog, conversation creation,
-streaming completions, conversation history), multi-turn Memory
-continuity, and reload persistence for saved conversations.
+## User experience
 
-## Service map (local development)
+BILLY supports streamed responses, stop generation, multi-turn history, model switching, saved conversation navigation and pagination, rename, pin and delete, draft recovery, account settings and daily usage display. Completed responses show provider-reported token details in an accessible popover and flag responses that reached the output limit. The interface supports desktop and mobile layouts, keyboard navigation, accessible controls and light, dark or system appearance.
 
-| Service                | Address             |
-| ---------------------- | ------------------- |
-| BILLY application      | `127.0.0.1:3100`    |
-| OICUNT Platform Gateway| `127.0.0.1:3000`    |
-| Development JWKS issuer| `127.0.0.1:4567`    |
+## Architecture and security
 
-BILLY talks to the Gateway only through its own BFF routes; the browser
-never calls Platform directly and never sees the Gateway JWT.
+Next.js App Router and React render the interface. Server-side BFF routes call only the public Platform Gateway; the browser never receives provider API keys or Gateway access tokens. Platform Identity supplies OAuth 2.0/OIDC authentication. BILLY binds the authorization callback to the initiating browser session, seals server-side session records, checks session liveness during long streams, and revokes access on sign-out. The local development issuer is an explicit development-only option. Conversations and usage are owned by Platform and AI Platform services, not by the browser.
 
-## Prerequisites
+~~~text
+Browser -> BILLY BFF -> Platform Gateway -> AI Platform -> provider
+~~~
 
-- Node.js 20+ (verified with Node 24)
-- npm 10+
-- For live AI chat: the Platform Gateway plus the AI Platform stack
-  (Model Registry, Model Gateway, Memory, Inference, AI Orchestrator)
-  with PostgreSQL/RabbitMQ running, a registered model, and provider
-  credentials configured server-side. Without them, BILLY still starts —
-  backend-dependent calls report errors honestly.
+See [production authentication](docs/identity-authentication.md) for the OICUNT Accounts profile and deployment requirements.
 
-## Environment setup
+## Model catalog
 
-Copy `.env.example` to `.env.local` for local overrides (git-ignored,
-never commit real secrets):
+The selector reads the Gateway catalog dynamically. No model list is hardcoded in the frontend.
 
-```bash
-cp .env.example .env.local
-```
+| Provider | Selectable models |
+| --- | --- |
+| Groq | GPT-OSS 20B, GPT-OSS 120B, Qwen 3.8 27B |
+| Google | Gemini 3.5 Flash Lite, Gemma 4 31B, Gemma 4 26B |
+| NVIDIA NIM | Laguna XS 2.1 |
 
-`.env.example` documents every variable with non-secret placeholder
-values, except `BILLY_DEV_ACCESS_SECRET`, which is blank by design.
-Generate a strong value and keep it in `.env.local` only:
+Gemini 4 Hydrogen, Gemini 3.8 Flash, GLM 5.3 Flash and Kimi K2.6 remain in maintenance and are excluded from new execution. Prior local checks found Google HTTP 503 responses for the first two, a GLM streaming timeout, and no Kimi entry in the authenticated NVIDIA catalog. Earlier local phases live verified the seven selectable models; this does not guarantee future provider availability.
 
-```bash
-node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
-```
+## Local Windows demonstration
 
-Variables: `BILLY_DEV_AUTH_ENABLED=true`,
-`BILLY_DEV_ACCESS_SECRET=<generated>`,
-`OICUNT_PLATFORM_GATEWAY_URL=http://127.0.0.1:3000`,
-`BILLY_DEV_JWT_FILE=.dev-auth/token`.
+Arrange platform, ai-platform and billy as siblings in a directory named OICUNT. The tracked launcher source is [scripts/oicunt-dev.ps1](scripts/oicunt-dev.ps1); copy it into the parent directory before use. Install Node.js, pnpm, npm and Docker Desktop, install each repository's dependencies from its lockfile, build Platform and AI Platform, and configure only the ignored environment files: platform/.env, ai-platform/.env, and billy/.env.local. Add provider keys to ai-platform/.env only. Register models through AI Platform's signed Model Registry scripts; see its providers/README.md.
 
-## Local development
+From the OICUNT parent directory:
 
-Run the issuer and the app **concurrently in two separate terminals**
-(the issuer mints short-lived development JWTs to a git-ignored file
-that the BFF reads server-side):
+~~~powershell
+Copy-Item .\billy\scripts\oicunt-dev.ps1 .\oicunt-dev.ps1 -Force
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\oicunt-dev.ps1 start
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\oicunt-dev.ps1 status
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\oicunt-dev.ps1 stop
+~~~
 
-Terminal 1 — issuer:
+Open http://127.0.0.1:3100 after start reports readiness. Logs are under .oicunt-dev/logs. Repeated start reuses owned processes; stop preserves Docker containers and volumes. If startup fails, read launcher-errors.log and the affected service log, resolve the reported port or dependency issue, then rerun start. See [local startup](docs/local-startup.md) for prerequisites, environment configuration, explicit migrations, model registration, service order and troubleshooting. The tracked BILLY copy is the sole maintenance source; keep the parent runtime copy identical to it.
 
-```bash
-npm run dev:auth
-# JWKS: http://127.0.0.1:4567/.well-known/jwks.json
-```
+## Verification
 
-Terminal 2 — app (loopback-only; the Gateway default 3000 collides with
-plain `next dev`, so BILLY uses port 3100):
+~~~powershell
+npm ci
+npm test
+npm run lint
+npm run typecheck
+npm run build
+npm audit --omit=dev
+~~~
 
-```bash
-npm run dev:local
-```
-
-Open [http://127.0.0.1:3100](http://127.0.0.1:3100), enter the access
-secret in the sign-in form, pick a model, and chat. Keep both terminals
-open; Ctrl+C stops each process.
-
-## Checks
-
-```bash
-npm run test        # unit tests (lib + SSE parser + dev issuer)
-npm run test:auth   # dev issuer tests only
-npm run lint        # ESLint
-npm run typecheck   # TypeScript (no emit)
-npm run build       # production build
-npm start           # serve the production build (after `npm run build`)
-```
-
-## Development authentication (dev only)
-
-Browser sessions are opaque, HttpOnly + SameSite=Lax, 30-minute,
-in-memory only, and die with the server. All cookie-authenticated
-mutations additionally require a matching loopback `Origin` header.
-The Gateway JWT never reaches the browser.
-
-Production and staging use the centralized OICUNT Accounts OIDC profile,
-not the development secret or issuer. The development mechanism is
-disabled outside explicit local development (BFF routes return 404) and
-refuses `NODE_ENV=production`. See
-[BILLY production authentication](docs/identity-authentication.md) for
-deployment configuration, durable sessions, reauthorization and logout.
-
-### Phase 06D.2 authentication UX verification
-
-On 2026-11-30, the OICUNT Accounts sign-in, account menu, repeated
-password-free reauthorization, account-bound composer drafts, both logout
-paths, cross-tab invalidation, browser-back behavior, temporary Identity
-outage recovery and Light/Dark/System appearances were exercised in an
-isolated local Identity, Gateway, PostgreSQL and BILLY environment using
-synthetic accounts. The Orchestrator was mocked. The report records 24
-browser scenarios, 17 screenshots, 141 passing BILLY tests, 451 passing
-Platform tests, a passing production build and zero findings from both npm
-audits. This is isolated runtime evidence, not a production deployment or
-load-test guarantee. The exact active-stream cancellation case and 320px
-and 768px viewport checks remain open for Phase 06E. Full scenario results
-and cleanup evidence are in [the authentication verification record](docs/identity-authentication.md#phase-06d2-runtime-verification-2026-11-30).
-
-## Development BFF (dev only, same-origin)
-
-- `POST /api/dev-session` — sign in with the access secret (rate-limited);
-  `DELETE /api/dev-session` — sign out.
-- `GET /api/models` — public model catalog projection (`id`,
-  `displayName`, `description`, `capabilities`, `status`); only
-  `available`/`degraded` models are selectable.
-- `POST /api/conversations` — creates one server-generated conversation
-  per chat; `GET /api/conversations` — lists the user's conversations.
-- `GET /api/conversations/[id]/messages` — one conversation's messages in
-  sequence order (text content only; reasoning stays hidden).
-- `POST /api/completions` — streams a single-turn SSE completion for the
-  active conversation (new user message only, `stream: true`, reasoning
-  off, no retries — a sent turn may already be persisted; client abort
-  propagates upstream).
-
-Pagination limitation: the public Gateway forwards no pagination
-parameters, so list endpoints return the server-default first window
-(conversations: 20, messages: 50). A true `hasMore` is surfaced honestly
-in the UI ("more may exist") instead of assuming completeness.
-
-Notes:
-
-- Without `BILLY_DEV_AUTH_ENABLED=true` (or in production) the BFF routes
-  return 404 so the mechanism is undiscoverable.
-- After restarting the dev issuer, expect `TOKEN_REJECTED` until the
-  Gateway refreshes its cached JWKS (it throttles refetches while its cache
-  is fresh, default 10 minutes). Prefer keeping one issuer process running.
-
-## Structure
-
-```
-src/
-  app/
-    layout.tsx                  # root layout + metadata
-    page.tsx                    # chat shell entry
-    api/
-      dev-session/route.ts      # POST login / DELETE logout
-      models/route.ts           # GET model catalog
-      conversations/route.ts    # POST create / GET list
-      conversations/[id]/messages/route.ts  # GET message history
-      completions/route.ts      # POST streaming completion (SSE)
-  components/
-    chat/
-      types.ts                  # ChatMessage / ChatStatus / ChatErrorInfo
-      chat-shell.tsx            # layout, conversation + model state (client)
-      chat-client.ts            # SSE parser + single-attempt stream runner
-      message-content.ts        # history content normalizer
-      model-utils.ts            # public-model types + selectability
-      sidebar.tsx               # desktop sidebar + mobile drawer
-      conversation-list.tsx     # saved-conversation navigation
-      model-picker.tsx          # model selection
-      dev-login.tsx             # development sign-in form
-      message-list.tsx          # empty state + conversation display
-      message-bubble.tsx        # user/assistant bubbles + streaming boundary
-      typing-indicator.tsx      # reusable loading presentation
-      chat-error.tsx            # reusable error presentation
-      composer.tsx              # multiline composer (Enter/Shift+Enter)
-  lib/
-    dev-auth.ts                 # sessions, secrets, origin gate (server-only)
-    bff-session.ts              # session gate for BFF routes (server-only)
-    gateway-models.ts           # catalog Gateway client (server-only)
-    gateway-chat.ts             # conversations/completions/history client
-    *.test.mjs                  # focused unit tests (run via npm run test)
-scripts/
-  dev-auth/
-    jwt.mjs / dev-issuer*.mjs   # loopback RS256 issuer + JWKS + tests
-    README.md                   # issuer runbook + Gateway env table
-public/                         # static assets
-```
-
-## Tech
-
-- Next.js (App Router) + React + TypeScript
-- Tailwind CSS
-- ESLint (`eslint-config-next`)
-- npm
-# Production authentication
-
-See [BILLY production authentication](docs/identity-authentication.md) for the OICUNT Identity profile, database migration, and release verification.
-
-Phase 06D.1 runtime verification (2026-11-30) exercised the real OIDC flow, two BILLY replicas sharing encrypted sessions, per-account Gateway forwarding, expiry and passwordless reauthorization, local and centralized logout, cross-replica revocation, and active-stream cancellation against disposable PostgreSQL with mocked downstream inference.
+BILLY uses npm; Platform and AI Platform use pnpm. See [.github/workflows/ci.yml](.github/workflows/ci.yml) for the checks run on pull requests. Local build and test results are evidence of the current checkout, not production availability. AI Platform also contains experimental agent, MCP, document-processing and embedding components outside BILLY's core runtime; see [local startup](docs/local-startup.md) for the supported local scope and known limitations.
