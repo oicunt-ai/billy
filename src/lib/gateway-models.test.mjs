@@ -72,12 +72,10 @@ describe("gateway base URL", () => {
 
   it("resolves the token file default and override", () => {
     const portable = (value) => value.replace(/\\/g, "/");
+    const absolute = process.platform === "win32" ? "C:/tmp/external-token" : "/tmp/external-token";
     assert.ok(portable(resolveTokenFile({})).endsWith(".dev-auth/token"));
     assert.equal(portable(resolveTokenFile({ BILLY_DEV_JWT_FILE: "custom/token" })).endsWith("custom/token"), true);
-    assert.equal(
-      portable(resolveTokenFile({ BILLY_DEV_JWT_FILE: "C:/tmp/external-token" })),
-      "C:/tmp/external-token",
-    );
+    assert.equal(portable(resolveTokenFile({ BILLY_DEV_JWT_FILE: absolute })), absolute);
   });
 });
 
